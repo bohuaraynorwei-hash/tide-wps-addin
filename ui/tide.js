@@ -196,6 +196,28 @@
     return currentSheet();
   }
 
+  // Exact lookup for anything that writes: a missing worksheet must stay
+  // missing instead of silently resolving to whatever tab is active.
+  function sheetByNameExact(name) {
+    var app = sheetApp();
+    if (!app || !name) return null;
+    var book = app.ActiveWorkbook;
+    var sheets = book && book.Worksheets;
+    if (!sheets) return null;
+    try {
+      var direct = sheets.Item(name);
+      if (direct && String(direct.Name) === String(name)) return direct;
+    } catch (err) { /* fall through to the scan */ }
+    try {
+      var count = sheets.Count;
+      for (var i = 1; i <= count; i += 1) {
+        var candidate = sheets.Item(i);
+        if (candidate && String(candidate.Name) === String(name)) return candidate;
+      }
+    } catch (err2) { /* fall through */ }
+    return null;
+  }
+
   // Reveal a cell reliably: Application.Goto handles activation + scroll in one
   // call; otherwise activate the sheet, select, then scroll the window.
   function revealCell(sheet, address) {
@@ -324,6 +346,7 @@
 
   // Real export sheets often carry 2-3 header rows ("导出标记", "标记字段",
   // "字段解释") before data. Treat every leading header-ish row as header.
+  var BUILD = '202611271545';
   var HEADER_RX = /^(source(\s*text)?(\s*\(old\))?|name|title|desc|weight|en(\s*\(old\))?|字段解释|标记字段|导出标记|中文|原文|备注)$/i;
 
   function detectHeaderEnd(grid) {
@@ -5686,12 +5709,98 @@
     return { src: srcColAbs, tgt: tgtAbs, firstRow: bestFirstRow };
   }
 
+  // Identity columns. These workbooks label the UID column 导出标记 and the key
+  // column 标记字段, so the aliases must cover the real headers.
+  function identityColumns(header, startCol) {
+    var uid = -1, key = -1;
+    (header || []).forEach(function (cell, idx) {
+      var t = String(cell == null ? '' : cell).trim().toLowerCase().replace(/[\s_()（）-]/g, '');
+      if (uid < 0 && (t === 'uid' || t === 'uuid' || t === '唯一id' || t === '唯一标识' ||
+                      t === '导出标记' || t === '标记' || t === 'exportmarker' || t === 'exportmark')) uid = startCol + idx;
+      if (key < 0 && (t === 'key' || t === 'itemkey' || t === '完整key' || t === '业务key' ||
+                      t === '标记字段' || t === '字段' || t === 'field')) key = startCol + idx;
+    });
+    return { uid: uid, key: key };
+  }
+
+  // These workbooks keep the identity headers in the first rows (导出标记 /
+  // 标记字段) while the parsing header row holds the field label. Look at both
+  // so the UID column is found even when it has no header on that row.
+  function identityColumnsDeep(header, startCol, grid) {
+    var ids = identityColumns(header, startCol);
+    if (ids.uid > 0 && ids.key > 0) return ids;
+    for (var i = 0; i < grid.length && i < 3; i += 1) {
+      var more = identityColumns(grid[i], startCol);
+      if (ids.uid < 0 && more.uid > 0) ids.uid = more.uid;
+      if (ids.key < 0 && more.key > 0) ids.key = more.key;
+      if (ids.uid > 0 && ids.key > 0) break;
+    }
+    return ids;
+  }
+
+  // Absolute 1-based column whose header names this language. Returns -1 when
+  // the header is missing or names more than one column, because a guess here
+  // is how a translation ends up in another language's column.
+  // Multi-field worksheets repeat the source column per field, so the text may
+  // sit in any column of that row; the row is the unit that must match.
+  function rowCarriesSource(row, srcIdx, text) {
+    if (!row) return false;
+    var want = String(text == null ? '' : text).replace(/\r\n?/g, '\n').trim();
+    if (!want) return false;
+    var at = row[srcIdx];
+    if (String(at == null ? '' : at).replace(/\r\n?/g, '\n').trim() === want) return true;
+    for (var i = 0; i < row.length; i += 1) {
+      if (String(row[i] == null ? '' : row[i]).replace(/\r\n?/g, '\n').trim() === want) return true;
+    }
+    return false;
+  }
+
+  // These workbooks label language columns with short tags (EN, TW, JP, KO, ES)
+  // while the project language is a full code (zh-TW, ja-JP). Both must map to
+  // the same key or the column cannot be identified.
+  function langToken(value) {
+    var LANG_TOKENS = {
+      en: 'en', eng: 'en', english: 'en',
+      es: 'es', spa: 'es', spanish: 'es',
+      ja: 'ja', jp: 'ja', jpn: 'ja', japanese: 'ja',
+      ko: 'ko', kr: 'ko', kor: 'ko', korean: 'ko',
+      zh: 'zh', cn: 'zh-cn', chs: 'zh-cn', 'zh-cn': 'zh-cn', hans: 'zh-cn',
+      tw: 'zh-tw', cht: 'zh-tw', 'zh-tw': 'zh-tw', hant: 'zh-tw',
+      pt: 'pt', br: 'pt-br', 'pt-br': 'pt-br', 'pt-pt': 'pt-pt',
+      fr: 'fr', de: 'de', ru: 'ru', it: 'it', th: 'th', vi: 'vi', id: 'id', tr: 'tr'
+    };
+    var raw = String(value == null ? '' : value).trim().toLowerCase().replace(/[\s_()（）]/g, '');
+    if (!raw) return null;
+    if (LANG_TOKENS[raw]) return LANG_TOKENS[raw];
+    var m = /^([a-z]{2})(?:-([a-z0-9]{2,8}))?$/.exec(raw);
+    if (!m) return null;
+    return m[2] ? m[1] + '-' + m[2] : m[1];
+  }
+  function headerNamesLang(cell, lang) {
+    var t = String(cell == null ? '' : cell).trim();
+    if (!t || /old|旧/i.test(t)) return false;
+    var a = langToken(t);
+    var b = langToken(lang);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    // A header without a region names the whole language: EN covers en-US.
+    return a.indexOf('-') < 0 && b.split('-')[0] === a;
+  }
+
+  function languageColumn(header, startCol, lang) {
+    var hits = [];
+    (header || []).forEach(function (cell, idx) {
+      if (headerNamesLang(cell, lang)) hits.push(startCol + idx);
+    });
+    return hits.length === 1 ? hits[0] : -1;
+  }
+
   async function pullTask(task, options) {
     var silent = !!(options && options.silent);
     var hint = silent ? null : $('taskHint');
     // Never fall back to the active sheet: writing another project's rows into
     // 总览 is silent corruption. A named worksheet must exist here.
-    var sheet = task.doc ? sheetByName(task.doc) : currentSheet();
+    var sheet = task.doc ? sheetByNameExact(task.doc) : currentSheet();
     if (!sheet) {
       if (hint) hint.textContent = '当前工作簿没有工作表「' + (task.doc || '') + '」，已跳过该任务。';
       return { written: 0, updated: 0, placed: 0, skipped: Number(task.total || 0), failed: 0,
@@ -5751,13 +5860,20 @@
       if (hint) hint.textContent = '无法确定原文/译文列：任务原文在该表中找不到，请点「识别/选择列」手动指定。';
       return;
     }
-    var uidCol = -1, keyCol = -1;
-    header.forEach(function (cell, idx) {
-      var t = String(cell == null ? '' : cell).trim().toLowerCase().replace(/[\s_()（）-]/g, '');
-      if (uidCol < 0 && (t === 'uid' || t === 'uuid' || t === '唯一id' || t === '唯一标识')) uidCol = numberToCol(startCol + idx);
-      if (keyCol < 0 && (t === 'key' || t === 'itemkey' || t === '完整key' || t === '业务key')) keyCol = numberToCol(startCol + idx);
-    });
-    var existingSources = {}, existingUids = {}, existingKeys = {};
+    // Identity columns are absolute 1-based numbers. Comparing a column letter
+    // against -1 silently disabled every uid/key read and write, so relocation
+    // could only fall back to the source text.
+    var idCols = identityColumnsDeep(header, startCol, grid);
+    var uidNum = idCols.uid, keyNum = idCols.key;
+    var tgtNum = tgtIdx + startCol;
+    // The column that really belongs to this task's language. Without a single
+    // matching header the item's own column is not trusted at all.
+    var langNum = languageColumn(header, startCol, task.lang);
+    var langHits = 0;
+    header.forEach(function (cell) { if (headerNamesLang(cell, task.lang)) langHits += 1; });
+    var trustedCol = langNum > 0 ? langNum : 0;
+
+    var existingSources = {}, existingUids = {}, existingKeys = {}, sourceCount = {};
     for (var r = scanFrom; r < grid.length; r += 1) {
       var src = cellText(grid, r, srcIdx);
       if (!src) continue;
@@ -5765,13 +5881,47 @@
         row: startRow + r,
         source: src,
         target: cellText(grid, r, tgtIdx),
-        uid: uidCol > -1 ? cellText(grid, r, colToNumber(uidCol) - startCol) : '',
-        key: keyCol > -1 ? cellText(grid, r, colToNumber(keyCol) - startCol) : ''
+        uid: uidNum > 0 ? cellText(grid, r, uidNum - startCol) : '',
+        key: keyNum > 0 ? cellText(grid, r, keyNum - startCol) : ''
       };
       if (!existingSources[src]) existingSources[src] = rec;
       if (rec.uid && !existingUids[rec.uid]) existingUids[rec.uid] = rec;
       if (rec.key && !existingKeys[rec.key]) existingKeys[rec.key] = rec;
+      sourceCount[src] = (sourceCount[src] || 0) + 1;
     }
+    // A multi-field worksheet can leave the first source column empty, so the
+    // identity index covers every non-empty row and the source text is found by
+    // scanning the whole row on demand.
+    for (var ir = scanFrom; ir < grid.length; ir += 1) {
+      var irow = grid[ir] || [];
+      var anyInRow = false;
+      for (var ic = 0; ic < irow.length; ic += 1) {
+        if (String(irow[ic] == null ? '' : irow[ic]).trim()) { anyInRow = true; break; }
+      }
+      if (!anyInRow) continue;
+      var irec = {
+        row: startRow + ir, source: cellText(grid, ir, srcIdx),
+        target: cellText(grid, ir, tgtIdx),
+        uid: uidNum > 0 ? cellText(grid, ir, uidNum - startCol) : '',
+        key: keyNum > 0 ? cellText(grid, ir, keyNum - startCol) : ''
+      };
+      if (irec.uid && !existingUids[irec.uid]) existingUids[irec.uid] = irec;
+      if (irec.key && !existingKeys[irec.key]) existingKeys[irec.key] = irec;
+    }
+    function rowsCarryingSource(text) {
+      var out = [];
+      for (var rr = scanFrom; rr < grid.length; rr += 1) {
+        if (rowCarriesSource(grid[rr], srcIdx, text)) {
+          out.push({ row: startRow + rr, source: cellText(grid, rr, srcIdx),
+                     target: cellText(grid, rr, tgtIdx),
+                     uid: uidNum > 0 ? cellText(grid, rr, uidNum - startCol) : '',
+                     key: keyNum > 0 ? cellText(grid, rr, keyNum - startCol) : '' });
+          if (out.length > 1) break;
+        }
+      }
+      return out;
+    }
+
     if (!silent && task.lang && state.settings.targetLang && String(task.lang).split('-')[0] !== String(state.settings.targetLang).split('-')[0]) {
       if (!confirm('任务语言是 ' + task.lang + '，当前工作表目标语是 ' + state.settings.targetLang + '。仍然拉取？')) return null;
     }
@@ -5794,77 +5944,154 @@
       return String(a == null ? '' : a).replace(/\r\n?/g, '\n').trim() ===
              String(b == null ? '' : b).replace(/\r\n?/g, '\n').trim();
     }
-    var positional = [], matched = [], incoming = [], skipped = 0;
+    // NAS contract (/api/tasks/items, /api/projects/sync): an empty or absent
+    // `target` means "not translated yet". It never means "delete". Only an
+    // explicit marker may clear a cell, and the current contract sends none.
+    function targetWrite(item) {
+      if (item.deleted === true || String(item.action || '') === 'delete') return { write: true, value: '' };
+      if (!Object.prototype.hasOwnProperty.call(item, 'target')) return { write: false, reason: 'missing' };
+      var text = item.target == null ? '' : String(item.target);
+      if (!text.trim()) return { write: false, reason: 'empty' };
+      return { write: true, value: text };
+    }
+    // Relocation needs one verifiable row: identity columns first, then a source
+    // text that appears exactly once.
+    function locateRow(item) {
+      var byId = null;
+      if (uidNum > 0 && item.uid) byId = existingUids[String(item.uid)] || null;
+      if (!byId && keyNum > 0 && item.item_key) byId = existingKeys[String(item.item_key)] || null;
+      if (byId) return { rec: byId, how: 'identity' };
+      var rows = rowsCarryingSource(item.source);
+      var count = rows.length;
+      if (count === 1) {
+        var only = rows[0];
+        // A row that already carries a different stable identity is a different
+        // entry that happens to share the text: never relocate onto it.
+        if (uidNum > 0 && item.uid && String(only.uid || '').trim() &&
+            String(only.uid) !== String(item.uid)) return { rec: null, how: 'mismatch' };
+        if (keyNum > 0 && item.item_key && String(only.key || '').trim() &&
+            String(only.key) !== String(item.item_key)) return { rec: null, how: 'mismatch' };
+        return { rec: only, how: 'source' };
+      }
+      return { rec: null, how: count > 1 ? 'ambiguous' : 'missing' };
+    }
+    function identityAt(rowNumber) {
+      var idx = rowNumber - startRow;
+      if (idx < 0 || idx >= grid.length) return null;
+      return {
+        uid: uidNum > 0 ? cellText(grid, idx, uidNum - startCol) : '',
+        key: keyNum > 0 ? cellText(grid, idx, keyNum - startCol) : '',
+        source: cellText(grid, idx, srcIdx)
+      };
+    }
+
+    var positional = [], matched = [], incoming = [], conflicts = [], skipped = 0;
     items.forEach(function (item) {
       var source = String(item.source == null ? '' : item.source);
       if (!source) { skipped += 1; return; }
       var isFull = String(item.origin || '') === 'full';
       var row = Number(item.sheet_row || 0), col = Number(item.sheet_col || 0);
       if (isFull && row > 0 && col > 0) { positional.push({ item: item, row: row, col: col }); return; }
-      var hit = (item.uid && existingUids[item.uid]) ||
-        (item.item_key && existingKeys[item.item_key]) ||
-        existingSources[source];
-      if (hit) { matched.push({ item: item, rec: hit }); return; }
+      var hit = locateRow(item);
+      if (hit.rec) { matched.push({ item: item, rec: hit.rec }); return; }
+      if (hit.how === 'ambiguous') { conflicts.push({ item: item, reason: '原文在表中出现多次' }); return; }
       incoming.push(item);
     });
 
     // Where does the sheet actually end? Appends go after it, and a positional
     // write must not silently overwrite unrelated text.
     var lastRow = startRow + grid.length - 1;
-    var uidNum = uidCol > -1 ? (typeof uidCol === 'number' ? uidCol : colToNumber(uidCol)) : -1;
-    var keyNum = keyCol > -1 ? (typeof keyCol === 'number' ? keyCol : colToNumber(keyCol)) : -1;
     var plan = [], relocated = [], placeAt = [];
     positional.forEach(function (entry) {
-      var item = entry.item, r = entry.row, c = entry.col;
-      var cellSource = '';
-      try { cellSource = String(sheet.Range(numberToCol(srcIdx + startCol) + r).Value2 || ''); }
-      catch (err) { cellSource = ''; }
-      if (sameText(cellSource, item.source)) { plan.push({ item: item, row: r, col: c }); return; }
-      var hit = (item.uid && existingUids[item.uid]) ||
-        (item.item_key && existingKeys[item.item_key]) ||
-        existingSources[item.source];
-      if (hit) { relocated.push({ item: item, rec: hit, want: r }); return; }
-      if (!cellSource.trim()) { placeAt.push({ item: item, row: r, col: c }); return; }
-      skipped += 1;
+      var item = entry.item, wantRow = entry.row, wantCol = entry.col;
+      var here = identityAt(wantRow);
+      // A moved language column or a shifted row must never be trusted blindly:
+      // the stored position has to still describe this very row.
+      var columnOk = langHits
+        ? headerNamesLang(header[wantCol - startCol], task.lang)
+        : (!tgtNum || wantCol === tgtNum);
+      var rowOk = !!here && rowCarriesSource(grid[wantRow - startRow], srcIdx, item.source);
+      var identityOk = true;
+      if (uidNum > 0 && item.uid) identityOk = String(here ? here.uid : '') === String(item.uid);
+      if (identityOk && keyNum > 0 && item.item_key) identityOk = String(here ? here.key : '') === String(item.item_key);
+      if (rowOk && columnOk && identityOk) { plan.push({ item: item, row: wantRow, col: wantCol }); return; }
+      // Stale position: relocate only when exactly one row can be proven to be
+      // the same entry; otherwise this is a conflict, not a write.
+      var hit = locateRow(item);
+      if (hit.rec) { relocated.push({ item: item, rec: hit.rec }); return; }
+      if (hit.how === 'ambiguous') { conflicts.push({ item: item, reason: '原文在表中出现多次' }); return; }
+      if (hit.how === 'mismatch') { conflicts.push({ item: item, reason: '原文同名的行属于其他 UID/Key' }); return; }
+      // A row past the used range is still a legitimate empty slot.
+      if (columnOk && wantRow >= startRow && (!here || !String(here.source || '').trim())) {
+        placeAt.push({ item: item, row: wantRow, col: wantCol });
+        return;
+      }
+      conflicts.push({ item: item, reason: columnOk ? '原位置已被其他内容占用' : '语言列已移动且找不到唯一对应行' });
     });
 
-    if (!positional.length && !matched.length && !incoming.length) {
+    if (!positional.length && !matched.length && !incoming.length && !conflicts.length) {
       if (hint) hint.textContent = '没有可拉取的增量条目。';
       return;
     }
     if (!silent && !confirm('全量定位写入 ' + (plan.length + placeAt.length) + ' 条（按原表位置），\n' +
-        '原文匹配更新 ' + (matched.length + relocated.length) + ' 条，追加新增 ' + incoming.length + ' 条。\n工作表「' + sheet.Name + '」，继续？')) return null;
+        '原文匹配更新 ' + (matched.length + relocated.length) + ' 条，追加新增 ' + incoming.length + ' 条' +
+        (conflicts.length ? '，冲突跳过 ' + conflicts.length + ' 条' : '') + '。\n工作表「' + sheet.Name + '」，继续？')) return null;
 
-    var written = 0, positioned = 0, placed = 0, matchedUpdated = 0, failed = 0;
+    var written = 0, positioned = 0, placed = 0, matchedUpdated = 0, kept = 0, failed = 0;
     function writeCell(r, c, value) {
       try { sheet.Range(numberToCol(c) + r).Value2 = value; return true; } catch (err) { return false; }
     }
     // 1. Authoritative position from the full table.
     (plan.concat(placeAt)).forEach(function (entry) {
       var item = entry.item;
+      var isPlace = placeAt.some(function (x) { return x.item === item; });
       try {
-        var ok = writeCell(entry.row, entry.col, item.target || '');
-        if (!ok) { failed += 1; return; }
-        if (placeAt.some(function (x) { return x.item === item; })) {
-          writeCell(entry.row, srcIdx + startCol, item.source);
-          placed += 1;
-        } else {
-          positioned += 1;
+        var didWrite = false;
+        if (isPlace) {
+          if (!writeCell(entry.row, srcIdx + startCol, item.source)) { failed += 1; return; }
+          didWrite = true;
         }
-        if (uidNum > -1 && item.uid) writeCell(entry.row, uidNum, item.uid);
-        if (keyNum > -1 && item.item_key) writeCell(entry.row, keyNum, item.item_key);
+        var t = targetWrite(item);
+        if (!t.write) {
+          // NAS has no translation for this row: leave the cell alone.
+          kept += 1;
+        } else if (!writeCell(entry.row, entry.col, t.value)) {
+          failed += 1;
+          return;
+        } else {
+          didWrite = true;
+        }
+        if (uidNum > 0 && item.uid) { writeCell(entry.row, uidNum, item.uid); didWrite = true; }
+        if (keyNum > 0 && item.item_key) { writeCell(entry.row, keyNum, item.item_key); didWrite = true; }
         if (entry.row > lastRow) lastRow = entry.row;
+        // A row where nothing was written is not an update.
+        if (!didWrite) return;
+        if (isPlace) placed += 1; else positioned += 1;
       } catch (err) { failed += 1; }
     });
-    // 2. Same string found elsewhere: keep the existing row, refresh the text.
+    // 2. Same entry found elsewhere: refresh only the values that differ, and
+    //    only inside this language's column.
+    var syncCol = trustedCol || tgtNum;
+    function columnFor(item) {
+      var own = Number(item.sheet_col || 0);
+      if (own > 0 && headerNamesLang(header[own - startCol], task.lang)) return own;
+      return syncCol;
+    }
     matched.concat(relocated).forEach(function (pair) {
       var item = pair.item, rec = pair.rec;
       try {
         var changed = false;
         if (item.source && !sameText(item.source, rec.source)) { writeCell(rec.row, srcIdx + startCol, item.source); changed = true; }
-        if (item.target && !sameText(item.target, rec.target)) { writeCell(rec.row, tgtIdx + startCol, item.target); changed = true; }
-        if (uidNum > -1 && item.uid && item.uid !== rec.uid) { writeCell(rec.row, uidNum, item.uid); changed = true; }
-        if (keyNum > -1 && item.item_key && item.item_key !== rec.key) { writeCell(rec.row, keyNum, item.item_key); changed = true; }
+        var t = targetWrite(item);
+        if (!t.write) {
+          kept += 1;
+        } else if (!sameText(t.value, rec.target)) {
+          writeCell(rec.row, columnFor(item), t.value);
+          rec.target = t.value;
+          changed = true;
+        }
+        if (uidNum > 0 && item.uid && item.uid !== rec.uid) { writeCell(rec.row, uidNum, item.uid); changed = true; }
+        if (keyNum > 0 && item.item_key && item.item_key !== rec.key) { writeCell(rec.row, keyNum, item.item_key); changed = true; }
         if (changed) matchedUpdated += 1;
       } catch (err) { failed += 1; }
     });
@@ -5873,9 +6100,11 @@
     incoming.forEach(function (item) {
       try {
         if (!writeCell(row, srcIdx + startCol, item.source)) { failed += 1; return; }
-        if (item.target) writeCell(row, tgtIdx + startCol, item.target);
-        if (uidNum > -1 && item.uid) writeCell(row, uidNum, item.uid);
-        if (keyNum > -1 && item.item_key) writeCell(row, keyNum, item.item_key);
+        var t = targetWrite(item);
+        if (t.write) writeCell(row, columnFor(item), t.value);
+        else kept += 1;
+        if (uidNum > 0 && item.uid) writeCell(row, uidNum, item.uid);
+        if (keyNum > 0 && item.item_key) writeCell(row, keyNum, item.item_key);
         row += 1; written += 1;
       } catch (err) { failed += 1; }
     });
@@ -5885,14 +6114,23 @@
       if (typeof loadEntries === 'function') loadEntries();
     }
     if (hint) {
-      if (!written && !positioned && !placed && !matchedUpdated && !failed) {
-        hint.textContent = '该任务的条目都已在表中且位置一致，无需写入。';
+      if (!written && !positioned && !placed && !matchedUpdated && !failed && !conflicts.length) {
+        hint.textContent = kept
+          ? '已核对当前工作表：' + kept + ' 条 NAS 上没有译文，本地译文保持不动。'
+          : '该任务的条目都已在表中且位置一致，无需写入。';
       } else {
         hint.textContent = '已同步到本地全量表：按原位置写入 ' + (positioned + placed) + ' 条' +
           (placed ? '（其中新占位 ' + placed + ' 条）' : '') +
           '，原文匹配更新 ' + matchedUpdated + ' 条，追加到表尾 ' + written + ' 条' +
-          (relocated.length ? '，位置变动后改按原文定位 ' + relocated.length + ' 条' : '') +
+          (kept ? '，保留本地译文 ' + kept + ' 条' : '') +
+          (conflicts.length ? '，冲突跳过 ' + conflicts.length + ' 条' : '') +
+          (relocated.length ? '，位置变动后改按唯一匹配定位 ' + relocated.length + ' 条' : '') +
           (skipped ? '，跳过 ' + skipped + ' 条' : '') + (failed ? '，失败 ' + failed + ' 条。' : '，无失败。');
+        if (conflicts.length) {
+          hint.textContent += ' 冲突原因：' + conflicts.slice(0, 3).map(function (c) {
+            return (c.item && c.item.source ? String(c.item.source).slice(0, 18) : '—') + '（' + c.reason + '）';
+          }).join('；') + (conflicts.length > 3 ? ' 等' : '');
+        }
       }
     }
     if (!silent && (written || positioned || placed || matchedUpdated)) {
@@ -5900,8 +6138,9 @@
         '，表尾新增 ' + written);
     }
     return { written: written, updated: positioned + matchedUpdated, placed: placed,
-             skipped: skipped, failed: failed, relocated: relocated.length,
-             empty: (!written && !positioned && !placed && !matchedUpdated && !failed),
+             skipped: skipped, failed: failed, kept: kept, conflicts: conflicts.length,
+             relocated: relocated.length,
+             empty: (!written && !positioned && !placed && !matchedUpdated && !failed && !conflicts.length),
              existing: matched.length + relocated.length };
   }
 
@@ -5926,7 +6165,7 @@
         if (state.nas.pid && Number(task.project_id || 0) !== Number(state.nas.pid)) {
           otherProject += 1; continue;
         }
-        if (task.doc && !sheetByName(task.doc)) { missingDoc.push(task.doc); continue; }
+        if (task.doc && !sheetByNameExact(task.doc)) { missingDoc.push(task.doc); continue; }
         var items = (task.items && task.items.length && task.items.length >= Number(task.total || 0))
           ? task.items.slice() : await fetchAllTaskItems(task);
         plans.push({ task: task, items: items });
@@ -5937,7 +6176,7 @@
       return;
     }
     if (!silent && !confirm('将一次性处理 ' + tasks.length + ' 个任务，共 ' + total + ' 条增量。\n按各任务所在工作表写入/更新，继续？')) return null;
-    var sum = { written: 0, updated: 0, skipped: 0, failed: 0 };
+    var sum = { written: 0, updated: 0, skipped: 0, failed: 0, kept: 0, conflicts: 0 };
     for (var j = 0; j < plans.length; j += 1) {
       try {
         var res = await pullTask(plans[j].task, { silent: true });
@@ -5946,13 +6185,16 @@
           sum.updated += res.updated || 0;
           sum.skipped += res.skipped || 0;
           sum.failed += res.failed || 0;
+          sum.kept += res.kept || 0;
+          sum.conflicts += res.conflicts || 0;
         }
       } catch (err2) { sum.failed += 1; }
     }
     if (typeof syncActiveSheet === 'function') syncActiveSheet();
     if (typeof loadEntries === 'function') loadEntries();
     if (hint) hint.textContent = '全部增量处理完成：新增 ' + sum.written + ' 条，更新已有 ' + sum.updated +
-      ' 条，跳过 ' + sum.skipped + ' 条' + (sum.failed ? '，失败 ' + sum.failed + ' 条。' : '，无失败。') +
+      ' 条，保留本地译文 ' + sum.kept + ' 条，冲突跳过 ' + sum.conflicts + ' 条，跳过 ' + sum.skipped + ' 条' +
+      (sum.failed ? '，失败 ' + sum.failed + ' 条。' : '，无失败。') +
       (missingDoc.length ? '当前工作簿缺少 ' + missingDoc.length + ' 个任务的工作表，已跳过。' : '') +
       (otherProject ? '另有 ' + otherProject + ' 个任务属于别的项目，已跳过。' : '');
     if (!silent) showToast('全部任务已拉取');
@@ -6002,9 +6244,15 @@
       if (!doc || !it.sheet_row || !it.sheet_col) return;
       (byDoc[doc] = byDoc[doc] || []).push(it);
     });
-    var stats = { sheets: 0, written: 0, same: 0, conflict: 0, missingSheets: [], failed: 0 };
+    var stats = { sheets: 0, written: 0, same: 0, kept: 0, relocated: 0,
+                  conflict: 0, missingSheets: [], failed: 0, conflicts: [] };
+    // One identical-comparison helper for every decision below.
+    function same(a, b) {
+      return String(a == null ? '' : a).replace(/\r\n?/g, '\n').trim() ===
+             String(b == null ? '' : b).replace(/\r\n?/g, '\n').trim();
+    }
     Object.keys(byDoc).forEach(function (doc) {
-      var sheet = sheetByName(doc);
+      var sheet = sheetByNameExact(doc);
       if (!sheet) { stats.missingSheets.push(doc); return; }
       stats.sheets += 1;
       var used = sheet.UsedRange;
@@ -6016,9 +6264,11 @@
       var header = headerAt >= 0 ? (grid[headerAt] || []) : [];
       var group = state.perSheetCols[sheet.Name] ||
         { sourceCol: state.settings.sourceCol, targetCol: state.settings.targetCol };
+      var width = 0;
+      grid.forEach(function (row) { if (row && row.length > width) width = row.length; });
       var srcIdx = group.sourceCol ? colToNumber(group.sourceCol) - startCol : -1;
       var tgtIdx = group.targetCol ? colToNumber(group.targetCol) - startCol : -1;
-      if (srcIdx < 0 || tgtIdx < 0 || srcIdx >= (grid[0] || []).length) {
+      if (srcIdx < 0 || tgtIdx < 0 || srcIdx >= width || tgtIdx >= width) {
         var ds = -1, dt = -1;
         header.forEach(function (cell, idx) {
           var t = String(cell == null ? '' : cell).trim();
@@ -6028,25 +6278,156 @@
         if (ds >= 0) srcIdx = ds;
         if (dt >= 0) tgtIdx = dt;
       }
-      if (srcIdx < 0 || tgtIdx < 0) { stats.missingSheets.push(doc + '（无法定位原文/译文列）'); return; }
+      if (srcIdx < 0 || tgtIdx < 0 || srcIdx >= width) {
+        stats.missingSheets.push(doc + '（无法定位原文/译文列）');
+        return;
+      }
       var srcNum = startCol + srcIdx;
+      var tgtNum = startCol + tgtIdx;
+      // Identity columns and the column that truly belongs to this language.
+      var idCols = identityColumnsDeep(header, startCol, grid);
+      var uidNum = idCols.uid, keyNum = idCols.key;
+      var langNum = languageColumn(header, startCol, lang);
+      var langHits = 0;
+      header.forEach(function (cell) { if (headerNamesLang(cell, lang)) langHits += 1; });
+      var trustedCol = langNum > 0 ? langNum : 0;
+      var scanFrom = headerAt + 1;
+      var bySource = {}, byUid = {}, byKey = {}, sourceCount = {};
+      for (var r = scanFrom; r < grid.length; r += 1) {
+        var srow = cellText(grid, r, srcIdx);
+        if (!srow) continue;
+        var recRow = {
+          row: startRow + r, source: srow,
+          target: cellText(grid, r, tgtIdx),
+          uid: uidNum > 0 ? cellText(grid, r, uidNum - startCol) : '',
+          key: keyNum > 0 ? cellText(grid, r, keyNum - startCol) : ''
+        };
+        if (!bySource[srow]) bySource[srow] = recRow;
+        if (recRow.uid && !byUid[recRow.uid]) byUid[recRow.uid] = recRow;
+        if (recRow.key && !byKey[recRow.key]) byKey[recRow.key] = recRow;
+        sourceCount[srow] = (sourceCount[srow] || 0) + 1;
+      }
+      function locate(it) {
+        var hit = null;
+        if (uidNum > 0 && it.uid) hit = byUid[String(it.uid)] || null;
+        if (!hit && keyNum > 0 && it.item_key) hit = byKey[String(it.item_key)] || null;
+        if (hit) return { rec: hit, how: 'identity' };
+        var srcRows = rowsCarryingSource(it.source);
+        var n = srcRows.length;
+        if (n === 1) {
+          var only = srcRows[0];
+          if (uidNum > 0 && it.uid && String(only.uid || '').trim() &&
+              String(only.uid) !== String(it.uid)) return { rec: null, how: 'mismatch' };
+          if (keyNum > 0 && it.item_key && String(only.key || '').trim() &&
+              String(only.key) !== String(it.item_key)) return { rec: null, how: 'mismatch' };
+          return { rec: only, how: 'source' };
+        }
+        return { rec: null, how: n > 1 ? 'ambiguous' : 'missing' };
+      }
+      function atRow(rowNumber) {
+        var idx = rowNumber - startRow;
+        if (idx < 0 || idx >= grid.length) return null;
+        return {
+          source: cellText(grid, idx, srcIdx),
+          uid: uidNum > 0 ? cellText(grid, idx, uidNum - startCol) : '',
+          key: keyNum > 0 ? cellText(grid, idx, keyNum - startCol) : '',
+          target: cellText(grid, idx, tgtIdx)
+        };
+      }
+      for (var ir = scanFrom; ir < grid.length; ir += 1) {
+        var irow = grid[ir] || [];
+        var anyInRow = false;
+        for (var ic = 0; ic < irow.length; ic += 1) {
+          if (String(irow[ic] == null ? '' : irow[ic]).trim()) { anyInRow = true; break; }
+        }
+        if (!anyInRow) continue;
+        var irec = {
+          row: startRow + ir, source: cellText(grid, ir, srcIdx),
+          target: cellText(grid, ir, tgtIdx),
+          uid: uidNum > 0 ? cellText(grid, ir, uidNum - startCol) : '',
+          key: keyNum > 0 ? cellText(grid, ir, keyNum - startCol) : ''
+        };
+        if (irec.uid && !byUid[irec.uid]) byUid[irec.uid] = irec;
+        if (irec.key && !byKey[irec.key]) byKey[irec.key] = irec;
+      }
+      function rowsCarryingSource(text) {
+        var out = [];
+        for (var rr = scanFrom; rr < grid.length; rr += 1) {
+          if (rowCarriesSource(grid[rr], srcIdx, text)) {
+            out.push({ row: startRow + rr, source: cellText(grid, rr, srcIdx),
+                       target: cellText(grid, rr, tgtIdx),
+                       uid: uidNum > 0 ? cellText(grid, rr, uidNum - startCol) : '',
+                       key: keyNum > 0 ? cellText(grid, rr, keyNum - startCol) : '' });
+            if (out.length > 1) break;
+          }
+        }
+        return out;
+      }
       var runs = {};
+      function queue(col, rowNumber, value) {
+        (runs[col] = runs[col] || []).push({ row: rowNumber, value: value });
+      }
       byDoc[doc].forEach(function (it) {
-        var localSource = cellText(grid, it.sheet_row - startRow, srcIdx);
-        var same = String(localSource).replace(/\r\n?/g, '\n').trim() ===
-                   String(it.source == null ? '' : it.source).replace(/\r\n?/g, '\n').trim();
-        if (!same && String(localSource).trim()) { stats.conflict += 1; return; }
-        var localTarget = it.sheet_col - startCol >= 0 ? cellText(grid, it.sheet_row - startRow, it.sheet_col - startCol) : '';
-        var wantTarget = it.target == null ? '' : String(it.target);
-        var writes = [];
-        if (!same) writes.push([srcNum, it.source]);
-        if (wantTarget && wantTarget !== String(localTarget == null ? '' : localTarget)) writes.push([it.sheet_col, wantTarget]);
-        if (!writes.length) { stats.same += 1; return; }
-        writes.forEach(function (pair) {
-          var col = pair[0];
-          (runs[col] = runs[col] || []).push({ row: it.sheet_row, value: pair[1] });
-        });
+        var wantTarget = (it.target == null ? '' : String(it.target));
+        var here = atRow(it.sheet_row);
+        var columnOk = langHits
+          ? headerNamesLang(header[it.sheet_col - startCol], lang)
+          : (!tgtNum || it.sheet_col === tgtNum);
+        var rowOk = !!here && rowCarriesSource(grid[it.sheet_row - startRow], srcIdx, it.source);
+        var identityOk = true;
+        if (uidNum > 0 && it.uid) identityOk = String(here ? here.uid : '') === String(it.uid);
+        if (identityOk && keyNum > 0 && it.item_key) identityOk = String(here ? here.key : '') === String(it.item_key);
+        var writeRow = it.sheet_row, writeCol = it.sheet_col, relocatedHere = false;
+        if (!(rowOk && columnOk && identityOk)) {
+          // An empty row at the claimed position is a placement; anything else
+          // needs one provable match before a single cell may be touched.
+          // Rows past the used range are legitimate empty slots too; only a
+          // row inside the sheet can be "occupied".
+          // Never place a duplicate: if the text already exists somewhere in
+          // this sheet the row has to be identified, not appended.
+          var emptySlot = columnOk && it.sheet_row >= startRow &&
+            rowsCarryingSource(it.source).length === 0 &&
+            (!here || !String(here.source || '').trim());
+          var identityBlocked = !!(emptySlot && here && uidNum > 0 && it.uid &&
+            String(here.uid || '').trim() && String(here.uid) !== String(it.uid));
+          if (!(emptySlot && !identityBlocked)) {
+            var hit = locate(it);
+            if (!hit.rec) {
+              stats.conflict += 1;
+              var why = hit.how === 'ambiguous' ? '原文在该表出现多次'
+                      : (hit.how === 'mismatch' ? '原文同名的行属于其他 UID/Key' : '位置不符且无唯一匹配');
+              stats.conflicts.push({ sheet: doc, source: String(it.source || '').slice(0, 24), reason: why });
+              return;
+            }
+            writeRow = hit.rec.row;
+            // Keep the item's own language column when its header still looks
+            // like a language (多字段工作表里同一语言会出现多次).
+            writeCol = headerNamesLang(header[it.sheet_col - startCol], lang)
+              ? it.sheet_col : (trustedCol || tgtNum);
+            relocatedHere = true;
+          }
+        }
+        var pending = [];
+        // Compare against the row we will actually write.
+        var local = atRow(writeRow) || {};
+        var localTarget = String(local.target == null ? '' : local.target);
+        if (relocatedHere && !rowCarriesSource(grid[writeRow - startRow], srcIdx, it.source)) {
+          stats.conflict += 1;
+          stats.conflicts.push({ sheet: doc, source: String(it.source || '').slice(0, 24),
+            reason: '匹配行的原文不一致' });
+          return;
+        }
+        if (!rowOk && !String(local.source || '').trim()) pending.push([srcNum, it.source]);
+        var writes = pending;
+        if (wantTarget && wantTarget !== localTarget) writes.push([writeCol, wantTarget]);
+        if (!writes.length) {
+          if (!wantTarget) stats.kept += 1; else stats.same += 1;
+          if (relocatedHere) stats.relocated += 1;
+          return;
+        }
+        writes.forEach(function (pair) { queue(pair[0], writeRow, pair[1]); });
         stats.written += 1;
+        if (relocatedHere) stats.relocated += 1;
       });
       Object.keys(runs).forEach(function (colKey) {
         var col = Number(colKey);
@@ -6073,9 +6454,16 @@
     if (typeof loadEntries === 'function') loadEntries();
     var summary = '整表同步完成：' + stats.sheets + ' 个工作表，改写 ' + stats.written +
       ' 条（其中一致 ' + stats.same + ' 条）' +
-      (stats.conflict ? '，位置冲突跳过 ' + stats.conflict + ' 条' : '') +
+      (stats.kept ? '，NAS 无译文保留本地 ' + stats.kept + ' 条' : '') +
+      (stats.relocated ? '，位置变动后按唯一匹配重定位 ' + stats.relocated + ' 条' : '') +
+      (stats.conflict ? '，冲突跳过 ' + stats.conflict + ' 条' : '') +
       (stats.failed ? '，写入失败 ' + stats.failed + ' 条' : '') +
       (stats.missingSheets.length ? '，本地缺少 ' + stats.missingSheets.length + ' 个工作表' : '') + '。';
+    if (stats.conflicts.length) {
+      summary += ' 冲突原因：' + stats.conflicts.slice(0, 3).map(function (c) {
+        return c.sheet + ' ' + c.source + '（' + c.reason + '）';
+      }).join('；') + (stats.conflicts.length > 3 ? ' 等' : '');
+    }
     if (hint) hint.textContent = summary;
     if (!silent) showToast(summary);
     return stats;
@@ -6367,7 +6755,7 @@
   }
 
   function findTaskEntry(task, source, wantedTarget, uid, itemKey) {
-    var sheet = (task.doc && sheetByName(task.doc)) || currentSheet();
+    var sheet = task.doc ? sheetByNameExact(task.doc) : currentSheet();
     if (!sheet) return null;
     var used = sheet.UsedRange;
     if (!used) return null;
@@ -7791,6 +8179,7 @@
           out0.targetCol = state.settings.targetCol;
           out0.activeSheet = currentSheet() ? currentSheet().Name : '';
           out0.taskDoc = (state.nas.activeTask && state.nas.activeTask.doc) || '';
+          out0.build = BUILD;
           if (p0.sheet && p0.row && p0.col) {
             var probeSheet = sheetByName(p0.sheet);
             if (!probeSheet) { out0.cellError = 'no such sheet: ' + p0.sheet; }
@@ -7814,6 +8203,7 @@
           var result = await pullAllTasks({ silent: true });
           await reply(cmd, true, {
             summary: result ? ('新增 ' + result.written + '，更新 ' + result.updated +
+              '，保留 ' + (result.kept || 0) + '，冲突 ' + (result.conflicts || 0) +
               '，跳过 ' + result.skipped + '，失败 ' + result.failed) : '完成'
           });
           return;
