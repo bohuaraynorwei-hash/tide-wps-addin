@@ -198,6 +198,36 @@
 
   // Exact lookup for anything that writes: a missing worksheet must stay
   // missing instead of silently resolving to whatever tab is active.
+  // Everything that writes must name the workbook and sheet it was captured
+  // from. These helpers never fall back to the active sheet.
+  function activeBookName() {
+    var app = sheetApp();
+    var book = app && app.ActiveWorkbook;
+    return book && book.Name ? String(book.Name) : '';
+  }
+
+  function boundSheet(bookName, sheetName) {
+    if (!sheetName) return null;
+    var book = activeBookName();
+    if (!book) return null;
+    if (bookName && String(book) !== String(bookName)) return null;
+    return sheetByNameExact(sheetName);
+  }
+
+  function cellTextAt(sheet, address) {
+    try {
+      var v = sheet.Range(address).Value2;
+      return v == null ? '' : String(v);
+    } catch (err) { return null; }
+  }
+
+  function writeVerified(sheet, address, value) {
+    try { sheet.Range(address).Value2 = value; } catch (err) { return false; }
+    var back = cellTextAt(sheet, address);
+    if (back === null) return false;
+    return String(back) === String(value == null ? '' : value);
+  }
+
   function sheetByNameExact(name) {
     var app = sheetApp();
     if (!app || !name) return null;
@@ -346,7 +376,7 @@
 
   // Real export sheets often carry 2-3 header rows ("导出标记", "标记字段",
   // "字段解释") before data. Treat every leading header-ish row as header.
-  var BUILD = '202611271545';
+  var BUILD = '202611301440';
   var HEADER_RX = /^(source(\s*text)?(\s*\(old\))?|name|title|desc|weight|en(\s*\(old\))?|字段解释|标记字段|导出标记|中文|原文|备注)$/i;
 
   function detectHeaderEnd(grid) {
@@ -697,12 +727,26 @@
 
   async function saveArchive() {
     if (!state.unlocked || !state.passphrase) return false;
+    var staging = K.archive + '.staging';
     try {
       var blob = await window.TideCrypto.encrypt(state.passphrase, JSON.stringify(state.archive));
-      window.localStorage.setItem(K.archive, JSON.stringify(blob));
+      var text = JSON.stringify(blob);
+      window.localStorage.setItem(staging, text);
+      // A version that cannot be read back is not a recoverable version.
+      var readBack = window.localStorage.getItem(staging);
+      if (!readBack || readBack !== text) throw new Error('回读失败');
+      var decoded = await window.TideCrypto.decrypt(state.passphrase, JSON.parse(readBack));
+      var check = JSON.parse(decoded);
+      if (!check || !Array.isArray(check.history)) throw new Error('回读内容不完整');
+      window.localStorage.setItem(K.archive, text);
+      window.localStorage.removeItem(staging);
+      var confirm = window.localStorage.getItem(K.archive);
+      if (!confirm || confirm !== text) throw new Error('切换后回读失败');
       return true;
     } catch (err) {
-      $('lockStatus').textContent = '归档写入失败：' + err.message;
+      // Keep the previous good version: only the staging copy is dropped.
+      try { window.localStorage.removeItem(staging); } catch (e2) { /* ignore */ }
+      $('lockStatus').textContent = '归档写入失败（已保留上一个有效版本）：' + err.message;
       return false;
     }
   }
@@ -1578,19 +1622,28 @@
   function rollbackEntry() {
     var entry = currentEntry();
     if (!entry) return;
-    var sheet = entrySheet(entry);
+    var sheet = boundSheet(activeBookName(), entry.sheet);
+    if (!sheet) { $('entryCheck').textContent = '回退被拒绝：工作表「' + (entry.sheet || '') + '」不存在或已改名。'; return; }
+    var live = cellTextAt(sheet, entryAddress(entry.row));
+    if (live === null) { $('entryCheck').textContent = '回退失败：单元格无法读取。'; return; }
+    if (live !== String(entry.target == null ? '' : entry.target)) {
+      $('entryCheck').textContent = '回退被拒绝：' + entryAddress(entry.row) + ' 当前是「' + live +
+        '」，与载入时不一致，未覆盖。';
+      return;
+    }
     var oldAddress = (entry.oldCol || state.settings.oldCol) + entry.row;
     var archived = '';
     try { archived = String(sheet.Range(oldAddress).Value2 == null ? '' : sheet.Range(oldAddress).Value2); }
     catch (err) { archived = ''; }
     if (!archived.trim()) { $('entryCheck').textContent = '旧译文列是空的，没有可回退的版本。'; return; }
     var current = entry.target;
-    try {
-      sheet.Range(entryAddress(entry.row)).Value2 = archived;
-      sheet.Range(oldAddress).Value2 = current;   // swap, so pressing again undoes
-    } catch (err) {
-      $('entryCheck').textContent = '回退失败：' + err.message;
+    if (!writeVerified(sheet, entryAddress(entry.row), archived)) {
+      $('entryCheck').textContent = '回退失败：写入后回读不一致。';
       return;
+    }
+    // swap, so pressing again undoes
+    if (!writeVerified(sheet, oldAddress, current)) {
+      $('entryCheck').textContent = '回退部分完成：译文已换回旧版，但旧译文列写入失败（' + oldAddress + '）。';
     }
     recordRevision(entry.sheet, entry.row, entry.source, current, archived);
     trackSessionEdit('译文', entry.sheet || sheet.Name, entry.row, entry.targetCol || state.settings.targetCol,
@@ -1864,21 +1917,27 @@
     var cells = version.cells || {}, keys = {};
     Object.keys(cells).forEach(function (key) { keys[key] = 1; });
     Object.keys(state.sessionEdits).forEach(function (key) { keys[key] = 1; });
-    var changed = 0, failed = 0;
+    var changed = 0, failed = 0, conflicts = 0;
     Object.keys(keys).forEach(function (key) {
       var target = cells[key], edit = state.sessionEdits[key];
       var sheetName = target ? target.sheet : (edit && edit.sheet);
       var row = target ? target.row : (edit && edit.row);
       var column = target ? target.column : (edit && edit.column);
       var value = target ? target.value : (edit ? edit.before : '');
-      var sheet = sheetByName(sheetName);
+      var sheet = boundSheet(version.book || '', sheetName);
       if (!sheet || !row || !column) { failed += 1; return; }
-      try { sheet.Range(column + row).Value2 = value; if (edit) edit.after = value; changed += 1; }
-      catch (err) { failed += 1; }
+      var address = column + row;
+      var live = cellTextAt(sheet, address);
+      if (live === null) { failed += 1; return; }
+      if (edit && live !== String(edit.after == null ? '' : edit.after)) { conflicts += 1; return; }
+      if (!writeVerified(sheet, address, value)) { failed += 1; return; }
+      if (edit) edit.after = value;
+      changed += 1;
     });
     renderSessionEditCount();
     try { loadEntries(); renderEntry(); } catch (err) { /* ignore */ }
     $('entryCheck').textContent = '已回滚到「' + (version.name || '未命名版本') + '」：恢复 ' + changed + ' 个单元格' +
+      (conflicts ? '，冲突跳过 ' + conflicts + ' 个（写入后已被修改）' : '') +
       (failed ? '，失败 ' + failed + ' 个' : '') + '。';
   }
 
@@ -1891,7 +1950,10 @@
       var before = cell.Value2;
       cell.Value2 = value;
       state.lastWrite = {
-        row: entry.row, sheet: entry.sheet, before: before, after: value, address: address
+        book: activeBookName(), row: entry.row, sheet: entry.sheet,
+        column: entry.targetCol || state.settings.targetCol,
+        uid: entry.uid || '', key: entry.item_key || '', source: entry.source || '',
+        before: before, after: value, address: address
       };
       trackSessionEdit('译文', entry.sheet || (sheet && sheet.Name), entry.row,
         entry.targetCol || state.settings.targetCol, entry.source, before, value);
@@ -2379,9 +2441,10 @@
         if (!before) continue;
         var after = replaceAllIn(before, find, repl, caseSensitive);
         if (after === before) continue;
+        if (hits.length >= 200) return hits;
         hits.push({
-          sheet: sheet.Name, row: startRow + i, column: cols[c].kind,
-          writable: cols[c].kind === 'target',
+          book: activeBookName(), sheet: sheet.Name, row: startRow + i,
+          column: cols[c].kind, writable: cols[c].kind === 'target',
           letter: cols[c].letter, before: before, after: after
         });
       }
@@ -2402,7 +2465,7 @@
     var index = 1;
 
     function step() {
-      if (index > count || hits.length >= 500) { onDone(hits); return; }
+      if (index > count || hits.length >= 200) { onDone(hits); return; }
       var sheet = null;
       try { sheet = sheets.Item(index); } catch (err) { sheet = null; }
       index += 1;
@@ -2445,12 +2508,13 @@
       renderBatch();
       $('btnRepPreview').disabled = false;
       $('repStatus').textContent = hits.length
-        ? '预览完成：译文列命中 ' + hits.length + ' 处，确认后执行。'
+        ? '预览完成：译文列命中 ' + hits.length + ' 处（上限 200），只有下表列出的条目会被写入。'
         : '译文列没有匹配的单元格。';
     });
   }
 
-  function applyBatch() {
+
+  async function applyBatch() {
     // Source text is read-only in this tool: matches there are shown in the
     // preview but never written back.
     var hits = state.batchPreview || [];
@@ -2458,15 +2522,29 @@
     if (!window.confirm('将修改 ' + hits.length + ' 个译本单元格，确定执行？')) return;
     var sheetCache = {};
     var applied = [];
+    var conflicts = [];
+    var failed = 0;
     var stamp = new Date().toISOString();
+    var archiveSaved = null;
+    var book = activeBookName();
     hits.forEach(function (hit) {
-      var sheet = sheetCache[hit.sheet] || (sheetCache[hit.sheet] = sheetByName(hit.sheet));
-      if (!sheet) return;
-      try {
-        var cell = sheet.Range(hit.letter + hit.row);
-        cell.Value2 = hit.after;
-        applied.push(hit);
-      } catch (err) { /* skip unreadable cell */ }
+      if (hit.book && String(hit.book) !== String(book)) {
+        conflicts.push({ hit: hit, why: '工作簿已切换' });
+        return;
+      }
+      var cacheKey = String(hit.sheet);
+      var sheet = sheetCache[cacheKey] || (sheetCache[cacheKey] = boundSheet(hit.book, hit.sheet));
+      if (!sheet) { conflicts.push({ hit: hit, why: '工作表不存在或已改名' }); return; }
+      var address = hit.letter + hit.row;
+      var current = cellTextAt(sheet, address);
+      if (current === null) { failed += 1; return; }
+      if (current !== hit.before) {
+        // Someone changed the cell after the preview: never overwrite it.
+        conflicts.push({ hit: hit, why: '预览后该单元格已被修改' });
+        return;
+      }
+      if (!writeVerified(sheet, address, hit.after)) { failed += 1; return; }
+      applied.push(hit);
     });
     state.lastBatch = applied;
     if (state.unlocked) {
@@ -2476,12 +2554,23 @@
           before: hit.before, after: hit.after
         });
       });
-      saveArchive();
+      archiveSaved = await saveArchive();
     }
     state.batchPreview = [];
     renderBatch();
     $('btnRepUndo').disabled = applied.length === 0;
-    $('repStatus').textContent = '已替换 ' + applied.length + ' 个单元格' + (state.unlocked ? '，已记入归档。' : '（归档未解锁，未记录）。');
+    var receipt = '已替换 ' + applied.length + ' 个单元格';
+    if (conflicts.length) {
+      receipt += '；冲突 ' + conflicts.length + ' 个未覆盖（' +
+        conflicts.slice(0, 3).map(function (c) {
+          return c.hit.sheet + '!' + c.hit.letter + c.hit.row + ' ' + c.why;
+        }).join('，') + (conflicts.length > 3 ? ' 等' : '') + '）';
+    }
+    if (failed) receipt += '；写入失败 ' + failed + ' 个';
+    if (!state.unlocked) receipt += '（归档未解锁，未记录）。';
+    else if (archiveSaved === false) receipt += '，但归档保存失败，未生成可恢复版本。';
+    else receipt += '，已记入归档。';
+    $('repStatus').textContent = receipt;
     loadEntries();
     renderEntry();
   }
@@ -2492,14 +2581,21 @@
     if (!window.confirm('撤销上次批量替换（' + batch.length + ' 个单元格）？')) return;
     var sheetCache = {};
     var restored = 0;
+    var conflicts = [];
+    var book = activeBookName();
     batch.forEach(function (hit) {
-      var sheet = sheetCache[hit.sheet] || (sheetCache[hit.sheet] = sheetByName(hit.sheet));
-      if (!sheet) return;
-      try { sheet.Range(hit.letter + hit.row).Value2 = hit.before; restored += 1; } catch (err) { /* skip */ }
+      if (hit.book && String(hit.book) !== String(book)) { conflicts.push(hit); return; }
+      var sheet = sheetCache[hit.sheet] || (sheetCache[hit.sheet] = boundSheet(hit.book, hit.sheet));
+      if (!sheet) { conflicts.push(hit); return; }
+      var address = hit.letter + hit.row;
+      var current = cellTextAt(sheet, address);
+      if (current !== hit.after) { conflicts.push(hit); return; }
+      if (writeVerified(sheet, address, hit.before)) restored += 1; else conflicts.push(hit);
     });
     state.lastBatch = [];
     $('btnRepUndo').disabled = true;
-    $('repStatus').textContent = '已撤销 ' + restored + ' 个单元格。';
+    $('repStatus').textContent = '已撤销 ' + restored + ' 个单元格' +
+      (conflicts.length ? '；' + conflicts.length + ' 个已跳过（内容已被修改或工作表不存在）' : '') + '。';
     loadEntries();
     renderEntry();
   }
@@ -4745,20 +4841,45 @@
   }
 
   function undoSelf() {
-    if (!state.lastWrite) { $('entryCheck').textContent = '没有可撤销的写入。'; return; }
-    var sheet = sheetByName(state.lastWrite.sheet);
-    if (!sheet) return;
-    sheet.Range(state.lastWrite.address).Value2 = state.lastWrite.before;
+    var last = state.lastWrite;
+    if (!last) { $('entryCheck').textContent = '没有可撤销的写入。'; return; }
+    var book = activeBookName();
+    if (last.book && String(last.book) !== String(book)) {
+      $('entryCheck').textContent = '撤销被拒绝：当前工作簿已不是写入时的工作簿（' + last.book + '）。';
+      return;
+    }
+    var sheet = boundSheet(last.book, last.sheet);
+    if (!sheet) {
+      $('entryCheck').textContent = '撤销被拒绝：工作表「' + last.sheet + '」不存在或已改名。';
+      return;
+    }
+    var current = cellTextAt(sheet, last.address);
+    if (current === null) { $('entryCheck').textContent = '撤销失败：单元格无法读取。'; return; }
+    if (current !== String(last.after == null ? '' : last.after)) {
+      // The cell changed after the write: report instead of overwriting.
+      $('entryCheck').textContent = '撤销被拒绝：' + last.address + ' 当前是「' + current +
+        '」，不是这次写入的值，未覆盖。';
+      return;
+    }
+    if (!writeVerified(sheet, last.address, last.before)) {
+      $('entryCheck').textContent = '撤销失败：' + last.address + ' 写入后回读不一致。';
+      return;
+    }
     var entry = null;
     for (var i = 0; i < state.entries.length; i += 1) {
-      if (state.entries[i].row === state.lastWrite.row) { entry = state.entries[i]; break; }
+      var e = state.entries[i];
+      if (e.row !== last.row) continue;
+      if (last.sheet && e.sheet && String(e.sheet) !== String(last.sheet)) continue;
+      if (last.uid && e.uid && String(e.uid) !== String(last.uid)) continue;
+      entry = e;
+      break;
     }
     if (entry) {
-      entry.target = state.lastWrite.before == null ? '' : String(state.lastWrite.before);
-      trackSessionEdit('译文', state.lastWrite.sheet, state.lastWrite.row, entry.targetCol || state.settings.targetCol,
-        entry.source, state.lastWrite.after, state.lastWrite.before);
+      entry.target = last.before == null ? '' : String(last.before);
+      trackSessionEdit('译文', last.sheet, last.row, entry.targetCol || state.settings.targetCol,
+        entry.source, last.after, last.before);
     }
-    $('entryCheck').textContent = '已撤销 ' + state.lastWrite.address;
+    $('entryCheck').textContent = '已撤销 ' + last.address + '（' + last.sheet + '）';
     state.lastWrite = null;
     renderEntry();
   }
