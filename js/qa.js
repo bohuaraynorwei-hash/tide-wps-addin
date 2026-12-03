@@ -278,6 +278,11 @@
       }
     }
 
+    if (Array.isArray(opts.only)) {
+      findings = findings.filter(function (finding) {
+        return opts.only.indexOf(finding.category) > -1;
+      });
+    }
     return findings;
   }
 
@@ -289,7 +294,8 @@
     });
     // Dedicated buttons request one family only; filtering here keeps the
     // individual checks unchanged.
-    if (opts.only && opts.only.length) {
+    // An explicit list is authoritative: an empty list means "no checks".
+    if (Array.isArray(opts.only)) {
       findings = findings.filter(function (finding) {
         return opts.only.indexOf(finding.category) > -1;
       });

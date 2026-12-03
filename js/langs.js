@@ -23,6 +23,12 @@
       wrong: null
     },
     {
+      code: 'zh-TW', name: '繁体中文', native: '繁體中文', tmx: 'zh-TW', spaceAfter: false, spaceBefore: false, asciiInCJK: true, cjk: true,
+      headers: ['zh-TW', 'TW', '繁中', '繁體中文', '繁体中文', 'Traditional Chinese'],
+      final: /[。！？!?]$/,
+      wrong: null
+    },
+    {
       code: 'ja', name: '日语', native: '日本語', tmx: 'ja-JP', spaceAfter: false, spaceBefore: false, asciiInCJK: true, cjk: true,
       headers: ['JA', 'JP', '日本語', '日语', 'Japanese'],
       final: /[。！？!?]$/,
@@ -78,8 +84,22 @@
     }
   ];
 
+  // Match case-insensitively, then by base language, and only then fall back.
+  // The old exact-match loop sent every region code to English: a zh-TW project
+  // (project 183) got EN header aliases and EN punctuation rules, so correct
+  // Chinese punctuation was reported as an error and zh-TW columns were not
+  // recognised as targets.
+  function norm(code) {
+    return String(code == null ? '' : code).trim().toLowerCase();
+  }
+
   function get(code) {
-    for (var i = 0; i < LANGS.length; i += 1) if (LANGS[i].code === code) return LANGS[i];
+    var want = norm(code);
+    if (!want) return LANGS[0];
+    var i;
+    for (i = 0; i < LANGS.length; i += 1) if (norm(LANGS[i].code) === want) return LANGS[i];
+    var base = want.split('-')[0];
+    for (i = 0; i < LANGS.length; i += 1) if (norm(LANGS[i].code) === base) return LANGS[i];
     return LANGS[0];
   }
 

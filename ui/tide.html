@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tide · 术语审校</title>
-  <link rel="stylesheet" href="tide.css?b=20261201095141">
+  <link rel="stylesheet" href="tide.css?b=20261203093613">
 </head>
 <body>
   <header class="bar">
@@ -407,6 +407,24 @@
         </select>
         <span class="count" id="qaCount"></span>
       </div>
+      <div class="qa-filter" id="qaFilter" title="只运行勾选的检查项">
+        <span class="qa-filter-title">检查项</span>
+        <label><input type="checkbox" data-qa="empty">空译</label>
+        <label><input type="checkbox" data-qa="terminology">术语</label>
+        <label><input type="checkbox" data-qa="number">数字</label>
+        <label><input type="checkbox" data-qa="placeholder">占位符</label>
+        <label><input type="checkbox" data-qa="punctuation">标点</label>
+        <label><input type="checkbox" data-qa="punct-format">标点格式</label>
+        <label><input type="checkbox" data-qa="whitespace">空格</label>
+        <label><input type="checkbox" data-qa="untranslated">未译</label>
+        <label class="qa-len"><input type="checkbox" data-qa="length">长度<span class="qa-tag">机器估算</span></label>
+        <span class="qa-filter-actions">
+          <button class="act ghost mini" id="btnQaAll" type="button">全选</button>
+          <button class="act ghost mini" id="btnQaNone" type="button">清空</button>
+          <button class="act ghost mini" id="btnQaDefault" type="button">默认</button>
+        </span>
+      </div>
+      <div class="hint" id="qaFilterHint"></div>
       <div class="hint" id="qaSummary"></div>
       <table id="qaTable" hidden>
         <thead><tr><th>行</th><th>级别</th><th>类别</th><th>说明</th></tr></thead>
@@ -605,7 +623,7 @@
           </div>
           <div class="nas-sub">登录 · 管理平台</div>
         </div>
-        <span class="nas-build" id="nasBuild">构建 202611301440</span>
+        <span class="nas-build" id="nasBuild">构建 202612021605</span>
       </div>
       <div class="nas-server"><span class="dot"></span><span id="nasServerLabel">192.168.22.238:8443</span></div>
       <div id="nasLoginBox" class="nas-authcard">
@@ -804,9 +822,9 @@
   <script src="../js/crypto.js"></script>
   <script src="i18n-static.js?b=202611052037"></script>
   <script src="i18n-patch.js?b=202611052037"></script>
-  <script src="i18n.js?b=20261201095141"></script>
+  <script src="i18n.js?b=20261203093613"></script>
   <script src="nas-config.js?v=202611041500"></script>
-  <script src="tide.js?b=20261201095141"></script>
-  <script src="onboarding.js?b=20261201095141"></script>
+  <script src="tide.js?b=20261203093613"></script>
+  <script src="onboarding.js?b=20261203093613"></script>
 </body>
 </html>

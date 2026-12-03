@@ -367,6 +367,14 @@
     });
   }
 
+  // Does this column hold anything below the header row?
+  function columnHasData(grid, fromRow, idx) {
+    for (var r = Math.max(0, fromRow); r < grid.length; r += 1) {
+      if (String(cellText(grid, r, idx) || '').trim()) return true;
+    }
+    return false;
+  }
+
   function cellText(grid, r, c) {
     var row = grid[r];
     if (!row || c < 0) return '';
@@ -376,7 +384,10 @@
 
   // Real export sheets often carry 2-3 header rows ("导出标记", "标记字段",
   // "字段解释") before data. Treat every leading header-ish row as header.
-  var BUILD = '202611301440';
+  // Was a hardcoded literal that drifted from the real build (the bridge probe
+  // reported 202611301440 while the pane was running 20261202143735). The pane
+  // already knows its build from the ?b= stamp, so report that.
+  var BUILD = SELF_BUILD || 'unknown';
   var HEADER_RX = /^(source(\s*text)?(\s*\(old\))?|name|title|desc|weight|en(\s*\(old\))?|字段解释|标记字段|导出标记|中文|原文|备注)$/i;
 
   function detectHeaderEnd(grid) {
@@ -399,20 +410,17 @@
     return last;
   }
 
+  // One rule for both callers. These disagreed: the group detector rejected
+  // "Source Text (old)", which is exactly the header the TW LanguagePatch export
+  // writes, so no column group was found and a save pushed nothing at all.
   function isSourceHeader(text) {
-    return /^(source(\s*text)?|name|原文|源文|中文|zh|chinese)$/i.test(String(text || '').trim());
+    return /^(source(\s*text)?(\s*\(old\))?|name|原文|源文|中文|zh|chinese)$/i.test(String(text || '').trim());
   }
 
-  function isTargetHeader(text) {
-    var value = String(text || '').trim();
-    if (/^(en|english|英文|译文|target|final|approved)$/i.test(value)) return true;
-    var code = state.settings.targetLang || 'en';
-    var names = window.TideLangs ? window.TideLangs.headersFor(code) : [];
-    for (var i = 0; i < names.length; i += 1) {
-      if (value.toLowerCase() === String(names[i]).toLowerCase()) return true;
-    }
-    return false;
-  }
+  // One definition only. A second copy further down used to shadow this one, so
+  // the generic aliases below (译文/target/final/approved) never ran. Keeping the
+  // language-aware rule that actually shipped; a sheet headed 译文 needs the
+  // alias list re-added deliberately, not by accident.
 
   function isOldTargetHeader(text) {
     var value = String(text || '').trim();
@@ -429,6 +437,13 @@
     var info = {};
     for (var r = 0; r < limit; r += 1) {
       var line = grid[r] || [];
+      // The 标记字段 row names the fields ("name", "title"): its cells are not
+      // column headers. Counting them made the field column look like a source
+      // column, which produced a bogus group and collected the real header row as
+      // data (target came back as the literal "TW").
+      // Only the field-name row. A 导出标记 row can be a legitimate header row
+      // that also carries Source Text / EN, so it must not be skipped.
+      if (/^标记字段$/.test(String(line[0] == null ? '' : line[0]).trim())) continue;
       for (var c = 0; c < line.length; c += 1) {
         var text = String(line[c] == null ? '' : line[c]).trim();
         if (!text) continue;
@@ -3257,18 +3272,84 @@
     return sev === 'high' ? '高' : (sev === 'medium' ? '中' : '低');
   }
 
-  function qaOptionsFor(mode) {
-    var options = { lang: state.settings.targetLang || 'en' };
+  // Every check the QA engine can emit, in the order the filter shows them.
+  // The engine already reports empty targets; without 'empty' here the pane never
+  // offered it and, because the run always passes an explicit list, every empty
+  // translation was filtered out of the review result.
+  var QA_CATEGORIES = ['empty', 'terminology', 'number', 'placeholder', 'punctuation',
+                       'punct-format', 'whitespace', 'untranslated', 'length'];
+  // Length is a machine estimate with a wide margin, so it stays off until a
+  // reviewer asks for it.
+  var QA_DEFAULT_SELECTION = ['empty', 'terminology', 'number', 'placeholder', 'punctuation',
+                              'punct-format', 'whitespace', 'untranslated'];
+  var QA_STORE_KEY = 'tide.qa.categories';
+  var qaSelection = null;
+
+  function qaSelected() {
+    if (qaSelection) return qaSelection.slice();
+    var saved = null;
+    try { saved = window.localStorage.getItem(QA_STORE_KEY); } catch (err) { saved = null; }
+    if (saved) {
+      try {
+        var parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          qaSelection = parsed.filter(function (k) { return QA_CATEGORIES.indexOf(k) > -1; });
+          return qaSelection.slice();
+        }
+      } catch (err) { /* fall through to the default */ }
+    }
+    qaSelection = QA_DEFAULT_SELECTION.slice();
+    return qaSelection.slice();
+  }
+
+  function qaSetSelected(list) {
+    var clean = [];
+    (list || []).forEach(function (k) {
+      if (QA_CATEGORIES.indexOf(k) > -1 && clean.indexOf(k) === -1) clean.push(k);
+    });
+    qaSelection = clean;
+    try { window.localStorage.setItem(QA_STORE_KEY, JSON.stringify(clean)); } catch (err) { /* ignore */ }
+    renderQaFilter();
+  }
+
+  function qaOptionsFor(mode, only) {
+    var list = Array.isArray(only) ? only.slice() : qaSelected();
+    var options = { lang: state.settings.targetLang || 'en', only: list };
+    if (list.indexOf('placeholder') > -1) options.checkPlaceholders = true;
     var label = '全部检查';
     if (mode === 'punct') {
-      options.only = ['punctuation', 'punct-format'];
+      list = ['punctuation', 'punct-format'];
+      options.only = list;
       label = '标点符号';
     } else if (mode === 'placeholder') {
+      list = ['placeholder'];
+      options.only = list;
       options.checkPlaceholders = true;
-      options.only = ['placeholder'];
       label = '占位符';
+    } else if (!list.length) {
+      label = '未勾选检查项';
+    } else if (list.length < QA_CATEGORIES.length) {
+      label = '自选 ' + list.length + ' 项';
     }
-    return { options: options, label: label };
+    return { options: options, label: label, categories: list };
+  }
+
+  function renderQaFilter() {
+    if (!window.document || !document.querySelectorAll) return;
+    var list = qaSelected();
+    var boxes = document.querySelectorAll('#qaFilter input[data-qa]');
+    for (var i = 0; i < boxes.length; i += 1) {
+      boxes[i].checked = list.indexOf(boxes[i].getAttribute('data-qa')) > -1;
+    }
+    var hint = $('qaFilterHint');
+    if (hint) {
+      hint.textContent = list.length
+        ? '只运行勾选的 ' + list.length + ' 项检查' +
+          (list.indexOf('length') > -1 ? '；长度按机器估算，误报较多' : '；长度检查未启用')
+        : '未勾选任何检查项，运行质检不会产生结果';
+    }
+    var run = $('btnRunQA');
+    if (run) run.disabled = list.length === 0;
   }
 
   function renderQAResult(findings, label, scopeLabel, rowCount, sheetCount) {
@@ -3310,6 +3391,10 @@
   }
 
   function runQAWorkbook(mode) {
+    if (mode !== 'punct' && mode !== 'placeholder' && !qaSelected().length) {
+      $('qaSummary').textContent = '未勾选任何检查项，运行质检不会产生结果。';
+      return;
+    }
     var app = sheetApp();
     var book = app && app.ActiveWorkbook;
     var sheets = book && book.Worksheets;
@@ -3353,6 +3438,10 @@
   }
 
   function runQA(mode) {
+    if (mode !== 'punct' && mode !== 'placeholder' && !qaSelected().length) {
+      $('qaSummary').textContent = '未勾选任何检查项，运行质检不会产生结果。';
+      return;
+    }
     var scope = $('qaScope') ? $('qaScope').value : 'sheet';
     if (scope === 'workbook') { runQAWorkbook(mode); return; }
     var result = buildRows();
@@ -3411,7 +3500,9 @@
       });
       lines.push(cells.join(','));
     });
-    var blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+    // Excel reads a UTF-8 CSV without a BOM as the system code page, which turns
+    // every Chinese message into mojibake. The BOM costs three bytes.
+    var blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
     var link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
     link.download = 'tide-qa.csv';
@@ -3423,7 +3514,10 @@
 
   function gridIssuesFor(row, terms) {
     try {
-      return window.TideQA.checkRow({ row: row.row, sheet: row.sheet, source: row.source, target: row.target }, terms, {}).length;
+      var spec = qaOptionsFor('all');
+      if (!spec.categories.length) return 0;
+      return window.TideQA.checkRow({ row: row.row, sheet: row.sheet, source: row.source, target: row.target },
+        terms, spec.options).length;
     } catch (err) {
       return 0;
     }
@@ -7229,8 +7323,7 @@
   }
 
   function isSourceHeaderText(text) {
-    var value = String(text || '').trim();
-    return /^source(\s*text)?(\s*\(old\))?$/i.test(value) || value === '原文' || value === '源文';
+    return isSourceHeader(text);
   }
 
   function collectSheetSegments(sheet) {
@@ -7262,12 +7355,42 @@
           break;
         }
       }
-      var first = headerAt >= 0 ? headerAt + 1 : 0;
+      // No header row means the layout is not understood. Returning nothing is
+      // safe; guessing made the header row itself look like a translation.
+      if (headerAt < 0) return [];
+      var first = headerAt + 1;
+      // This export labels the source column "Source Text (old)" and leaves it
+      // empty; the source text sits in the next column (the field-description
+      // column). Adopt the first populated column before the target when the
+      // labelled one carries no data, otherwise the push is silently empty.
+      if (headerAt >= 0 && !columnHasData(grid, first, srcIdx)) {
+        for (var alt = srcIdx + 1; alt < tgtIdx && alt <= srcIdx + 2; alt += 1) {
+          if (columnHasData(grid, first, alt)) { srcIdx = alt; break; }
+        }
+      }
+      // Carry the row's identity (导出标记 / 标记字段) with the text. Without it
+      // the server can only match by source text, and 71.9% of this project's
+      // rows sit in duplicate (doc, source) groups — those would come back as
+      // conflicts instead of being written.
+      var headerRow = headerAt >= 0 ? (grid[headerAt] || []) : [];
+      var idCols = identityColumnsDeep(headerRow, startCol, grid);
       for (var row = first; row < grid.length; row += 1) {
         var source = String(cellText(grid, row, srcIdx) || '').trim();
         var target = String(cellText(grid, row, tgtIdx) || '').trim();
         if (!source || !target) continue;
-        rows.push({ source: source, target: target });
+        var rec = { source: source, target: target };
+        if (idCols.uid > 0) {
+          var uidVal = String(cellText(grid, row, idCols.uid - startCol) || '').trim();
+          if (uidVal) rec.uid = uidVal;
+        }
+        if (idCols.key > 0) {
+          var keyVal = String(cellText(grid, row, idCols.key - startCol) || '').trim();
+          // In this export the 标记字段 row label lives in column A, so the key
+          // detector lands on the uid column. Sending the same value twice would
+          // make the server match item_key against a uid.
+          if (keyVal && keyVal !== (rec.uid || '')) rec.key = keyVal;
+        }
+        rows.push(rec);
       }
     });
     return rows;
@@ -7804,6 +7927,25 @@
     });
     $('btnGridRefresh').addEventListener('click', renderGrid);
     $('gridFilter').addEventListener('change', renderGrid);
+    (function wireQaFilter() {
+      renderQaFilter();
+      var boxes = document.querySelectorAll ? document.querySelectorAll('#qaFilter input[data-qa]') : [];
+      for (var i = 0; i < boxes.length; i += 1) {
+        boxes[i].addEventListener('change', function () {
+          var next = [];
+          var all = document.querySelectorAll('#qaFilter input[data-qa]');
+          for (var j = 0; j < all.length; j += 1) {
+            if (all[j].checked) next.push(all[j].getAttribute('data-qa'));
+          }
+          qaSetSelected(next);
+        });
+      }
+      if ($('btnQaAll')) $('btnQaAll').addEventListener('click', function () { qaSetSelected(QA_CATEGORIES.slice()); });
+      if ($('btnQaNone')) $('btnQaNone').addEventListener('click', function () { qaSetSelected([]); });
+      if ($('btnQaDefault')) $('btnQaDefault').addEventListener('click', function () {
+        qaSetSelected(QA_DEFAULT_SELECTION.slice());
+      });
+    })();
     $('btnRunQA').addEventListener('click', function () { runQA('all'); });
     $('btnPunctQA').addEventListener('click', function () { runQA('punct'); });
     $('btnPlaceholderQA').addEventListener('click', function () { runQA('placeholder'); });
@@ -8060,7 +8202,18 @@
     // NAS-hosted pane lives under /wps/; GitHub-hosted panes must keep the LAN address.
     if (origin && location.pathname.indexOf('/wps/') === 0) state.nas.base = origin;
     state.nas.token = '';
-    if (window.NAS_CONFIG && window.NAS_CONFIG.base) state.nas.base = window.NAS_CONFIG.base;
+    if (window.NAS_CONFIG && window.NAS_CONFIG.base) {
+      state.nas.base = window.NAS_CONFIG.base;
+    } else {
+      // No config file next to the pane (older registrations, GitHub-hosted
+      // copies). When the page is served from a LAN address or a .local name,
+      // derive the steward from it instead of trusting the compiled IP, which
+      // goes stale the moment the lease changes.
+      var host = location.hostname || '';
+      if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host) || /\.local$/i.test(host)) {
+        state.nas.base = 'https://' + host + ':8443';
+      }
+    }
     renderNasServer();
     if ($('nasPass')) $('nasPass').value = '';
     var savedAuth = readNasAuth();
@@ -8218,6 +8371,23 @@
       } catch (err) { /* bridge relay unavailable */ }
     }
 
+    // One slow command used to block the whole loop: a keySearch over 198 sheets
+    // never returned, so even ping stopped answering and the agent side saw the
+    // pane as linked but dead. Bound each command and report the overrun.
+    var COMMAND_TIMEOUT_MS = 20000;
+    async function runBounded(cmd) {
+      var timer = null;
+      var guard = new Promise(function (resolve) {
+        timer = window.setTimeout(function () { resolve('timeout'); }, COMMAND_TIMEOUT_MS);
+      });
+      var state_ = await Promise.race([handle(cmd).then(function () { return 'done'; }),
+        guard]);
+      if (timer) window.clearTimeout(timer);
+      if (state_ === 'timeout') {
+        await reply(cmd, false, null, '指令超过 ' + Math.round(COMMAND_TIMEOUT_MS / 1000) + ' 秒未完成：' + (cmd.action || ''));
+      }
+    }
+
     async function handle(cmd) {
       try {
         if (cmd.action === 'tasksUpdated') {
@@ -8253,7 +8423,13 @@
           var results = [];
           var sheets = wb.Worksheets, count = 0;
           try { count = sheets.Count; } catch (errCount) { count = 0; }
+          // 198-sheet workbooks make a full scan take minutes; stop early and say
+          // the answer is partial rather than freezing the bridge.
+          var deadline = Date.now() + 8000;
+          var scanned = 0;
           for (var si = 1; si <= count; si += 1) {
+            if (Date.now() > deadline) break;
+            scanned = si;
             var sh = null;
             try { sh = sheets.Item(si); } catch (errSheet) { continue; }
             var keyRows = collectKeyRows(sh);
@@ -8268,17 +8444,26 @@
             }
           }
           results.sort(function (a, b) { return b.score - a.score; });
-          await reply(cmd, true, { results: results.slice(0, 100) });
+          await reply(cmd, true, { results: results.slice(0, 100),
+            scanned: scanned, totalSheets: count, partial: scanned < count });
           return;
         }
         if (cmd.action === 'writeTarget') {
           var p2 = cmd.payload || {};
-          var entry = findTaskEntry({doc: p2.doc || ''}, p2.source || '', p2.target || '', '', '');
+          // This route used the old unverified write and sheetByName(), which
+          // falls back to whatever tab is active — the exact failure the Dec 1
+          // build fixed everywhere else. Match with an optional 'expect'
+          // constraint (was: the new value, so a changed row never matched),
+          // resolve the sheet exactly, then read the cell back.
+          var entry = findTaskEntry({doc: p2.doc || ''}, p2.source || '', p2.expect || '', '', '');
           if (!entry) throw new Error('当前工作簿中找不到该原文');
-          var sh = sheetByName(entry.sheet);
-          if (!sh) throw new Error('找不到工作表');
-          sh.Range((entry.targetCol || state.settings.targetCol) + entry.row).Value2 = p2.target || '';
-          await reply(cmd, true, { written: 1 });
+          var sh = sheetByNameExact(entry.sheet);
+          if (!sh) throw new Error('找不到工作表：' + entry.sheet + '（可能已改名或删除）');
+          var addr = (entry.targetCol || state.settings.targetCol) + entry.row;
+          if (!writeVerified(sh, addr, p2.target || '')) {
+            throw new Error('写入后回读不一致：' + entry.sheet + '!' + addr);
+          }
+          await reply(cmd, true, { written: 1, sheet: entry.sheet, cell: addr });
           return;
         }
         if (cmd.action === 'probe') {
@@ -8339,7 +8524,7 @@
         try {
           var data = await nasFetch('/api/bridge/poll');
           var cmds = (data && data.commands) || [];
-          for (var i = 0; i < cmds.length; i += 1) await handle(cmds[i]);
+          for (var i = 0; i < cmds.length; i += 1) await runBounded(cmds[i]);
         } catch (err) { /* WPS may not be logged in yet */ }
         finally { bridgeBusy = false; }
       }
