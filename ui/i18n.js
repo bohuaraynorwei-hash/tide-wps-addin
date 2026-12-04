@@ -24,6 +24,7 @@
       'tab.history': 'Lịch sử', 'tab.sync': 'Đồng bộ', 'tab.settings': 'Cài đặt',
 
       'btn.scan': 'Quét trang tính', 'btn.prev': 'Mục trước', 'btn.next': 'Mục sau',
+      'file.choose': 'Chọn tệp',
       'btn.refresh': 'Tải lại', 'btn.writeNext': 'Ghi và sang mục sau',
       'btn.undoWrite': 'Hoàn tác lần ghi', 'btn.rollback': 'Khôi phục bản cũ',
       'btn.copySource': 'Sao chép nguồn', 'btn.copyDraft': 'Sao chép bản nháp',
@@ -184,6 +185,7 @@
       'tab.history': 'История', 'tab.sync': 'Синхронизация', 'tab.settings': 'Настройки',
 
       'btn.scan': 'Сканировать лист', 'btn.prev': 'Назад', 'btn.next': 'Далее',
+      'file.choose': 'Выбрать файл',
       'btn.refresh': 'Обновить', 'btn.writeNext': 'Записать и далее',
       'btn.undoWrite': 'Отменить запись', 'btn.rollback': 'Вернуть перевод',
       'btn.copySource': 'Копировать оригинал', 'btn.copyDraft': 'Копировать черновик',
@@ -311,6 +313,7 @@
       'tab.history': 'Histórico', 'tab.sync': 'Sincronizar', 'tab.settings': 'Ajustes',
 
       'btn.scan': 'Varrer planilha', 'btn.prev': 'Anterior', 'btn.next': 'Próximo',
+      'file.choose': 'Escolher arquivo',
       'btn.refresh': 'Atualizar', 'btn.writeNext': 'Gravar e avançar',
       'btn.undoWrite': 'Desfazer gravação', 'btn.rollback': 'Reverter tradução',
       'btn.copySource': 'Copiar original', 'btn.copyDraft': 'Copiar rascunho',

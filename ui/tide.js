@@ -576,7 +576,7 @@
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'act ghost';
-      btn.textContent = '原文 ' + group.sourceCol + ' / 译文 ' + group.targetCol;
+      btn.textContent = trText('原文') + ' ' + group.sourceCol + ' / ' + trText('译文') + ' ' + group.targetCol;
       btn.addEventListener('click', function () {
         $('columnMapSource').value = group.sourceCol;
         $('columnMapTarget').value = group.targetCol;
@@ -861,12 +861,12 @@
       var tdCopy = document.createElement('td');
       var copyBtn = document.createElement('button');
       copyBtn.className = 'act ghost';
-      copyBtn.textContent = '复制';
+      copyBtn.textContent = trText('复制');
       copyBtn.addEventListener('click', function () {
         var pairs = row.matches.map(function (m) { return m.zh + ' → ' + m.en; }).join('\n');
         copyText(pairs).then(function (ok) {
           copyBtn.textContent = ok ? '已复制' : '失败';
-          window.setTimeout(function () { copyBtn.textContent = '复制'; }, 1500);
+          window.setTimeout(function () { copyBtn.textContent = trText('复制'); }, 1500);
         });
       });
       tdCopy.appendChild(copyBtn);
@@ -1417,6 +1417,14 @@
     return value || fallback;
   }
 
+  // Buttons built at runtime are not covered by the static pass: translate the
+  // source string at creation time using the same map the panel uses.
+  function trText(zh) {
+    if (currentLangIsZh()) return zh;
+    var map = (window.TideI18nStatic || {})[(window.TideI18n && window.TideI18n.lang) || 'zh'];
+    return (map && map[zh]) || zh;
+  }
+
   function currentLangIsZh() {
     return !window.TideI18n || !window.TideI18n.lang || window.TideI18n.lang === 'zh';
   }
@@ -1918,7 +1926,7 @@
       var meta = document.createElement('div'); meta.className = 'hint';
       meta.textContent = localStamp(v.created) + ' · ' + Object.keys(v.cells || {}).length + ' 个单元格';
       label.append(title, meta);
-      var btn = document.createElement('button'); btn.className = 'act ghost'; btn.textContent = '回滚';
+      var btn = document.createElement('button'); btn.className = 'act ghost'; btn.textContent = trText('回滚');
       btn.addEventListener('click', function () { rollbackPluginVersion(v.id); });
       row.append(label, btn); box.appendChild(row);
     });
@@ -2103,7 +2111,7 @@
       var tdUse = document.createElement('td');
       var use = document.createElement('button');
       use.className = 'act ghost';
-      use.textContent = '采用';
+      use.textContent = trText('采用');
       use.addEventListener('click', function () { applyMemory(row.item.target); });
       tdUse.appendChild(use);
       tr.appendChild(tdUse);
@@ -2974,11 +2982,11 @@
       } else if (rev.state === 'pending') {
         var accept = document.createElement('button');
         accept.className = 'act ghost';
-        accept.textContent = '接受';
+        accept.textContent = trText('接受');
         accept.addEventListener('click', function () { resolveRevision(rev.id, 'accepted'); });
         var reject = document.createElement('button');
         reject.className = 'act ghost';
-        reject.textContent = '拒绝';
+        reject.textContent = trText('拒绝');
         reject.addEventListener('click', function () { resolveRevision(rev.id, 'rejected'); });
         line.appendChild(accept);
         line.appendChild(reject);
@@ -3002,7 +3010,7 @@
       if (!comment.resolved) {
         var done = document.createElement('button');
         done.className = 'act ghost';
-        done.textContent = '标记解决';
+        done.textContent = trText('标记解决');
         done.style.marginTop = '6px';
         done.addEventListener('click', function () {
           comment.resolved = true;
@@ -3135,7 +3143,7 @@
       var td = document.createElement('td');
       var use = document.createElement('button');
       use.className = 'act ghost';
-      use.textContent = '采用';
+      use.textContent = trText('采用');
       use.addEventListener('click', function () {
         adoptIntoDraft(hit.entry.target, '记忆匹配：' + (hit.entry.source || '').slice(0, 20));
       });
@@ -3352,20 +3360,59 @@
     if (run) run.disabled = list.length === 0;
   }
 
-  function renderQAResult(findings, label, scopeLabel, rowCount, sheetCount) {
-    state.qaFindings = findings;
-    var summary = window.TideQA.summarize(findings);
+  // A workbook scan either covered every sheet or it did not. Saying "全部通过"
+  // after skipping sheets that failed to read is a false clean bill of health.
+  function qaCountText(findings, scan) {
+    if (findings.length) {
+      return findings.length + ' 个问题' + (scan && scan.failed && scan.failed.length ? '（扫描不完整）' : '');
+    }
+    if (scan && scan.failed && scan.failed.length) return '扫描不完整';
+    return '无问题';
+  }
+
+  function qaSummaryText(label, scopeLabel, rowCount, sheetCount, summary, scan) {
+    var head = '「' + label + '」「' + scopeLabel + '」';
+    var counts = '高 ' + summary.bySeverity.high + ' · 中 ' + summary.bySeverity.medium +
+      ' · 低 ' + summary.bySeverity.low;
+    if (!scan) {
+      // Single-sheet run: nothing was skipped, so the old wording still holds.
+      if (!rowCount) return head + '没有可检查的行。';
+      return findingsTail(findingsText(summary), head, sheetCount, rowCount, counts);
+    }
+    var failed = scan.failed || [];
+    var tableLine = '共 ' + scan.total + ' 张表，成功扫描 ' + scan.scanned + ' 张' +
+      (scan.empty ? '（其中 ' + scan.empty + ' 张可读但无可检查行）' : '') +
+      (failed.length ? '，失败跳过 ' + failed.length + ' 张' : '');
+    var detail = failed.slice(0, 3).map(function (item) {
+      return '「' + item.name + '」' + item.reason;
+    }).join('，') + (failed.length > 3 ? ' 等' : '');
+    if (failed.length) {
+      return head + '扫描不完整：' + tableLine + '。失败的检查表：' + detail +
+        '。已扫描部分 ' + rowCount + ' 条，' + counts + '；结论仅覆盖已扫描的表。';
+    }
+    if (!rowCount) return head + tableLine + '，没有可检查的行。';
+    if (!summary.total) return head + tableLine + '，' + rowCount + ' 条全部通过。';
+    return head + tableLine + '，' + rowCount + ' 条：' + counts +
+      '（' + findingsText(summary) + '）';
+  }
+
+  function findingsText(summary) {
     var parts = Object.keys(summary.byCategory).sort().map(function (key) {
       return key + ' ' + summary.byCategory[key];
     });
-    $('qaCount').textContent = findings.length ? findings.length + ' 个问题' : '无问题';
-    $('qaSummary').textContent = (findings.length
-      ? '「' + label + '」「' + scopeLabel + '」' + (sheetCount ? sheetCount + ' 张表 · ' : '') +
-        rowCount + ' 条：高 ' + summary.bySeverity.high +
-        ' · 中 ' + summary.bySeverity.medium + ' · 低 ' + summary.bySeverity.low +
-        '（' + parts.join('，') + '）'
-      : '「' + label + '」「' + scopeLabel + '」' + (sheetCount ? sheetCount + ' 张表 · ' : '') +
-        rowCount + ' 条全部通过。');
+    return parts.join('，');
+  }
+
+  function findingsTail(parts, head, sheetCount, rowCount, counts) {
+    return head + (sheetCount ? sheetCount + ' 张表 · ' : '') + rowCount + ' 条：' + counts +
+      (parts ? '（' + parts + '）' : '');
+  }
+
+  function renderQAResult(findings, label, scopeLabel, rowCount, sheetCount, scan) {
+    state.qaFindings = findings;
+    var summary = window.TideQA.summarize(findings);
+    $('qaCount').textContent = qaCountText(findings, scan);
+    $('qaSummary').textContent = qaSummaryText(label, scopeLabel, rowCount, sheetCount, summary, scan);
     var table = $('qaTable');
     var body = table.tBodies[0];
     body.textContent = '';
@@ -3408,30 +3455,56 @@
     $('qaTable').hidden = true;
     var findings = [];
     var rowsTotal = 0;
-    var sheetsDone = 0;
     var sheetCount = 0;
+    var scan = { total: total, scanned: 0, empty: 0, failed: [] };
     var index = 1;
+    function sheetName(sheet, fallback) {
+      try { return (sheet && sheet.Name) ? String(sheet.Name) : fallback; }
+      catch (err) { return fallback; }
+    }
     function step() {
       if (index > total) {
-        renderQAResult(findings, spec.label, '全表', rowsTotal, sheetCount);
+        renderQAResult(findings, spec.label, '全表', rowsTotal, sheetCount, scan);
         return;
       }
+      var position = index;
       var sheet = null;
-      try { sheet = sheets.Item(index); } catch (err) { sheet = null; }
+      var sheetNameText = '第 ' + position + ' 张';
+      try {
+        sheet = sheets.Item(position);
+        sheetNameText = sheetName(sheet, sheetNameText);
+      } catch (err) {
+        sheet = null;
+        scan.failed.push({ name: sheetNameText, reason: '无法访问该工作表' });
+      }
+      if (!sheet) {
+        // Item() can return null instead of throwing; that is still a skipped sheet.
+        if (!scan.failed.length || scan.failed[scan.failed.length - 1].name !== sheetNameText) {
+          scan.failed.push({ name: sheetNameText, reason: '取不到工作表对象' });
+        }
+      }
       index += 1;
       if (sheet) {
         try {
           var result = buildRows(sheet, true);
-          if (result && !result.error && result.rows.length) {
-            rowsTotal += result.rows.length;
+          if (!result || result.error) {
+            scan.failed.push({ name: sheetNameText, reason: (result && result.error) || '读取失败' });
+          } else if (!result.rows.length) {
+            scan.scanned += 1;
+            scan.empty += 1;
+          } else {
+            scan.scanned += 1;
             sheetCount += 1;
+            rowsTotal += result.rows.length;
             findings = findings.concat(window.TideQA.runQA(result.rows, state.matchTerms, spec.options));
           }
-        } catch (err) { /* skip unreadable sheet */ }
-        sheetsDone += 1;
+        } catch (err) {
+          scan.failed.push({ name: sheetNameText, reason: (err && err.message) || '读取异常' });
+        }
       }
       $('qaSummary').textContent = '检测全表 ' + Math.min(index - 1, total) + ' / ' + total +
-        '，已检查 ' + rowsTotal + ' 条…';
+        '，已检查 ' + rowsTotal + ' 条' +
+        (scan.failed.length ? '，失败 ' + scan.failed.length + ' 张' : '') + '…';
       window.setTimeout(step, 0);
     }
     step();
@@ -4287,10 +4360,11 @@
     showToast.timer = window.setTimeout(function () { toast.classList.remove('on'); }, 1800);
   }
 
+  var PANE_LOG_URL = 'http://127.0.0.1:8902/__log';
   function paneLog(event, data) {
     try {
       if (!window.fetch) return;
-      fetch('/__log', {
+      fetch(PANE_LOG_URL, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ts: new Date().toISOString(), event: event, data: data || {} })
@@ -4333,10 +4407,10 @@
       });
     }
     var bridge = function () {
-      // Same-origin when the pane is served by the bridge; absolute loopback
-      // fallback when WPS loads the add-in from a local folder (file://).
-      return bridgeRequest('/__clipboard').catch(function () {
-        return bridgeRequest('http://127.0.0.1:8902/__clipboard');
+      // Try the loopback bridge first: when the pane is served from the static
+      // server (:8901) or from file://, a same-origin call has no route at all.
+      return bridgeRequest('http://127.0.0.1:8902/__clipboard').catch(function () {
+        return bridgeRequest('/__clipboard');
       });
     };
     paneLog('paste:start', {
@@ -4360,6 +4434,7 @@
       var note = '已粘贴 ' + text.length + ' 个字符（来源：' + (window.__tidePasteVia || 'clipboard') + '）。';
       try { if (el.id === 'entryDraft') $('entryCheck').textContent = note; else showToast(note); } catch (err) { /* ignore */ }
     };
+    var note = function (text) { pasteNote(el, text); };
     var timeout = new Promise(function (_resolve, reject) {
       window.setTimeout(function () { reject(new Error('bridge timeout')); }, 1500);
     });
@@ -4375,6 +4450,20 @@
     });
   }
 
+  // Report a paste result where the user clicked: the 翻译 tab keeps its own
+  // status line, every other field gets a toast plus an adjacent hint if the
+  // markup provides one.
+  function pasteNote(el, text) {
+    try {
+      if (el && el.id === 'entryDraft') { $('entryCheck').textContent = text; return; }
+      showToast(text);
+      var hint = document.querySelector && el
+        ? document.querySelector('[data-paste-hint-for="' + el.id + '"]')
+        : null;
+      if (hint) hint.textContent = text;
+    } catch (err) { /* ignore */ }
+  }
+
   function pasteViaBrowser(el, insert) {
     if (navigator.clipboard && navigator.clipboard.readText) {
       navigator.clipboard.readText().then(function (text) {
@@ -4382,19 +4471,19 @@
         if (text) { window.__tidePasteVia = 'clipboard API'; insert(text); return; }
         var fallback = execPaste();
         if (fallback) { window.__tidePasteVia = 'execCommand'; insert(fallback); return; }
-        $('entryCheck').textContent = '剪贴板为空，或 WPS 未授权读取。请用右键→粘贴。';
+        pasteNote(el, '剪贴板为空，或 WPS 未授权读取。');
       }).catch(function (err) {
         paneLog('paste:readText', { ok: false, name: err && err.name, message: String(err && err.message).slice(0, 120) });
         var fallback = execPaste();
         paneLog('paste:execCommand', { length: fallback ? fallback.length : 0 });
         if (fallback) { window.__tidePasteVia = 'execCommand'; insert(fallback); return; }
-        $('entryCheck').textContent = '剪贴板读取被 WPS 拒绝（clipboard API 与 execCommand 均失败）。请用右键→粘贴，或「读取选区→译文」。';
+        pasteNote(el, '粘贴失败：本机剪贴板通道不可用，WPS 也拒绝读取。把文字直接打进输入框，或先用「读取选区」。');
       });
       return;
     }
     var text = execPaste();
     if (text) { window.__tidePasteVia = 'execCommand'; insert(text); return; }
-    $('entryCheck').textContent = '此环境没有可用的剪贴板接口。请用右键→粘贴。';
+    pasteNote(el, '粘贴失败：本机剪贴板通道不可用，浏览器也没有剪贴板接口，请手动输入。');
   }
 
   function pasteIntoActive() {
@@ -5373,7 +5462,7 @@
       var td = document.createElement('td');
       var use = document.createElement('button');
       use.className = 'act ghost';
-      use.textContent = '采用';
+      use.textContent = trText('采用');
       use.addEventListener('click', function () { adoptIntoFree(term.en || ''); });
       td.appendChild(use);
       tr.appendChild(td);
@@ -5394,7 +5483,7 @@
       var td = document.createElement('td');
       var use = document.createElement('button');
       use.className = 'act ghost';
-      use.textContent = '采用';
+      use.textContent = trText('采用');
       use.addEventListener('click', function () { adoptIntoFree(row.item.target); });
       td.appendChild(use);
       tr.appendChild(td);
@@ -8545,8 +8634,8 @@
     var p = document.createElement('div'); p.textContent = 'WPS 阻止了弹窗。复制下面的地址到 Chrome/Safari 打开：'; p.style.cssText = 'font-size:12px;color:#6e6e73;line-height:1.6';
     var input = document.createElement('input'); input.value = url; input.readOnly = true; input.style.cssText = 'width:100%;margin-top:10px;padding:8px;border:1px solid #d2d2d7;border-radius:7px;font:12px ui-monospace,monospace';
     var row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px';
-    var close = document.createElement('button'); close.textContent = '关闭'; close.style.cssText = 'padding:7px 12px;border:1px solid #d2d2d7;background:#fff;border-radius:7px;cursor:pointer';
-    var copy = document.createElement('button'); copy.textContent = '复制地址'; copy.style.cssText = 'padding:7px 12px;border:0;background:#0066cc;color:#fff;border-radius:7px;cursor:pointer';
+    var close = document.createElement('button'); close.textContent = trText('关闭'); close.style.cssText = 'padding:7px 12px;border:1px solid #d2d2d7;background:#fff;border-radius:7px;cursor:pointer';
+    var copy = document.createElement('button'); copy.textContent = trText('复制地址'); copy.style.cssText = 'padding:7px 12px;border:0;background:#0066cc;color:#fff;border-radius:7px;cursor:pointer';
     close.onclick = function () { box.remove(); };
     copy.onclick = function () {
       try { input.select(); document.execCommand('copy'); } catch (err) { /* ignore */ }
