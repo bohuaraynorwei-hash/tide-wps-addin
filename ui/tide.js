@@ -3322,7 +3322,13 @@
 
   function qaOptionsFor(mode, only) {
     var list = Array.isArray(only) ? only.slice() : qaSelected();
-    var options = { lang: state.settings.targetLang || 'en', only: list };
+    var options = {
+      lang: state.settings.targetLang || 'en',
+      // The pane always translates Chinese sources; documented default, not a
+      // per-row guess. qa.js honours an explicit override.
+      sourceLang: state.settings.sourceLang || 'zh-CN',
+      only: list
+    };
     if (list.indexOf('placeholder') > -1) options.checkPlaceholders = true;
     var label = '全部检查';
     if (mode === 'punct') {
@@ -3485,21 +3491,39 @@
       }
       index += 1;
       if (sheet) {
+        var result = null;
         try {
-          var result = buildRows(sheet, true);
-          if (!result || result.error) {
-            scan.failed.push({ name: sheetNameText, reason: (result && result.error) || '读取失败' });
+          result = buildRows(sheet, true);
+        } catch (err) {
+          result = null;
+          scan.failed.push({ name: sheetNameText, reason: (err && err.message) || '读取异常' });
+        }
+        if (result) {
+          if (result.error) {
+            scan.failed.push({ name: sheetNameText, reason: result.error });
           } else if (!result.rows.length) {
             scan.scanned += 1;
             scan.empty += 1;
           } else {
-            scan.scanned += 1;
-            sheetCount += 1;
-            rowsTotal += result.rows.length;
-            findings = findings.concat(window.TideQA.runQA(result.rows, state.matchTerms, spec.options));
+            // Count the sheet only after the engine returned. A throwing engine
+            // used to leave 成功扫描/已检查 already incremented, so one broken
+            // sheet reported as both scanned and failed.
+            var sheetFindings = null;
+            try {
+              sheetFindings = window.TideQA.runQA(result.rows, state.matchTerms, spec.options) || [];
+            } catch (err2) {
+              scan.failed.push({
+                name: sheetNameText,
+                reason: '审校引擎异常：' + ((err2 && err2.message) || '未知错误')
+              });
+            }
+            if (sheetFindings) {
+              scan.scanned += 1;
+              sheetCount += 1;
+              rowsTotal += result.rows.length;
+              findings = findings.concat(sheetFindings);
+            }
           }
-        } catch (err) {
-          scan.failed.push({ name: sheetNameText, reason: (err && err.message) || '读取异常' });
         }
       }
       $('qaSummary').textContent = '检测全表 ' + Math.min(index - 1, total) + ' / ' + total +

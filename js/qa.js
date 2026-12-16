@@ -10,13 +10,93 @@
 
   var SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
 
+  // The pane translates Chinese sources; callers can override via sourceLang.
+  var DEFAULT_SOURCE_LANG = 'zh-CN';
+
   function cjk(text) {
     return /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(String(text || ''));
   }
 
-  function numbers(text) {
-    var found = String(text || '').match(/\d+(?:[.,]\d+)?%?/g) || [];
-    return found.map(function (n) { return n.replace(',', '.'); }).sort();
+  // Only conventions confirmed for a specific project/region take part in a
+  // numeric verdict. Anything else stays unconfirmed and gets reported as
+  // needing a human decision instead of being guessed.
+  var NUMBER_CONVENTIONS = {
+    'zh': { group: ',', decimal: '.' },
+    'zh-cn': { group: ',', decimal: '.' },
+    'zh-tw': { group: ',', decimal: '.' },
+    'en': { group: ',', decimal: '.' },
+    'en-us': { group: ',', decimal: '.' },
+    'en-gb': { group: ',', decimal: '.' },
+    'ja': { group: ',', decimal: '.' },
+    'ja-jp': { group: ',', decimal: '.' },
+    'ko': { group: ',', decimal: '.' },
+    'ko-kr': { group: ',', decimal: '.' },
+    'pt-br': { group: '.', decimal: ',' }
+  };
+
+  // Exact code only. A language root is not evidence: pt-PT, ru-RU or fr-FR
+  // group differently (spaces) and must not inherit pt-BR's dotted groups.
+  function numberConvention(lang) {
+    var code = String(lang || '').trim().toLowerCase();
+    if (!code) return null;
+    return NUMBER_CONVENTIONS[code] || null;
+  }
+
+  // Read one token under a convention.
+  //   value      what to compare
+  //   ambiguous  separators present but the convention is not confirmed, so no
+  //              numeric verdict is possible (even when both sides look equal)
+  function readNumber(token, conv) {
+    var text = String(token || '');
+    var percent = /%$/.test(text) ? '%' : '';
+    if (percent) text = text.slice(0, -1);
+    var dots = (text.match(/\./g) || []).length;
+    var commas = (text.match(/,/g) || []).length;
+    if (!dots && !commas) return { value: text + percent, ambiguous: false };
+    if (!conv) return { value: text + percent, ambiguous: true };
+    var group = conv.group;
+    var decimal = conv.decimal;
+    // Repeated legal groups are allowed: 1,234,567 / 1.234.567 / 1.234.567,89.
+    var grouped = new RegExp('^\\d{1,3}(?:\\' + group + '\\d{3})+$');
+    var decimalOnly = new RegExp('^\\d+\\' + decimal + '\\d+$');
+    var both = new RegExp('^\\d{1,3}(?:\\' + group + '\\d{3})+\\' + decimal + '\\d+$');
+    var digits;
+    if (both.test(text)) {
+      digits = text.split(group).join('').replace(decimal, '.');
+    } else if (decimalOnly.test(text)) {
+      digits = text.replace(decimal, '.');
+    } else if (grouped.test(text)) {
+      digits = text.split(group).join('');
+    } else {
+      // Does not fit this locale's grammar: a version number, an id, or a typo.
+      // Compare literally rather than inventing a numeric reading.
+      return { value: text + percent, ambiguous: false };
+    }
+    if (digits.indexOf('.') > -1) digits = digits.replace(/0+$/, '').replace(/\.$/, '');
+    return { value: digits + percent, ambiguous: false };
+  }
+
+  // Placeholders, tags and ids must not enter the numeric comparison.
+  function maskNonNumbers(text) {
+    return String(text || '')
+      .replace(/\{[^{}]*\}/g, ' ')
+      .replace(/\$\{[^{}]*\}/g, ' ')
+      .replace(/%\d*\$?[sdifx]/gi, ' ')
+      .replace(/\$\d+/g, ' ')
+      .replace(/<[^<>]*>/g, ' ')
+      .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ');
+  }
+
+  function readNumbers(text, conv) {
+    var tokens = maskNonNumbers(text).match(/\d+(?:[.,]\d+)*%?/g) || [];
+    var values = [];
+    var ambiguous = [];
+    tokens.forEach(function (token) {
+      var read = readNumber(token, conv);
+      values.push(read.value);
+      if (read.ambiguous) ambiguous.push(token);
+    });
+    return { values: values.sort(), ambiguous: ambiguous };
   }
 
   function sameMultiset(a, b) {
@@ -204,14 +284,26 @@
       var sourceReal = realNewlines(source);
       var targetReal = realNewlines(target);
 
-      // One root cause should produce one finding: if the two sides encode line
-      // breaks differently, report that instead of two count mismatches.
+      // A different way of writing the same line break is not a different
+      // number of breaks. Compare totals first, so 2 literal \n against 1 real
+      // newline is reported as the count error it is.
+      var sourceNlCount = sourceNl + sourceReal;
+      var targetNlCount = targetNl + targetReal;
       var reprMismatch = (sourceNl > 0 && targetReal > 0 && targetNl === 0)
         || (sourceReal > 0 && targetNl > 0 && targetReal === 0);
+      var counts = function (literal, real) {
+        return '（\\n ' + literal + '，实际换行 ' + real + '）';
+      };
 
-      if (reprMismatch) {
+      if (sourceNlCount !== targetNlCount) {
+        withFindings(findings, row, 'placeholder', 'high',
+          '换行符总数不一致：原文 ' + sourceNlCount + counts(sourceNl, sourceReal) +
+          '，译文 ' + targetNlCount + counts(targetNl, targetReal), ['\\n']);
+      } else if (reprMismatch) {
+        // Same total, two encodings: one medium finding, nothing suppressed.
         withFindings(findings, row, 'placeholder', 'medium',
-          '换行符表示不一致：原文与译文一处用 \\n、一处用实际换行', []);
+          '换行符表示不一致：总数相同（' + sourceNlCount + '），一处用 \\n、一处用实际换行',
+          []);
       } else {
         if (sourceNl !== targetNl) {
           withFindings(findings, row, 'placeholder', 'high',
@@ -232,12 +324,24 @@
       }
     }
 
-    var sourceNumbers = numbers(source);
-    var targetNumbers = numbers(target);
-    if (sourceNumbers.length || targetNumbers.length) {
-      if (!sameMultiset(sourceNumbers, targetNumbers)) {
+    // Each side is read with its own convention: the source is Chinese unless
+    // the caller says otherwise, the target follows opts.lang.
+    var sourceConv = numberConvention(opts.sourceLang || DEFAULT_SOURCE_LANG);
+    var targetConv = numberConvention(opts.lang);
+    var sourceRead = readNumbers(source, sourceConv);
+    var targetRead = readNumbers(target, targetConv);
+    if (sourceRead.ambiguous.length || targetRead.ambiguous.length) {
+      // Separators present, convention unknown: identical text is not evidence
+      // of an identical value (1.234 is 1234 in pt-BR and 1.234 in zh-CN).
+      withFindings(findings, row, 'number', 'low',
+        '数字约定未确认，需人工核对：原文 [' + sourceRead.values.join(' ') +
+        ']，译文 [' + targetRead.values.join(' ') + ']（含歧义分隔符 ' +
+        sourceRead.ambiguous.concat(targetRead.ambiguous).join(' ') + '）');
+    } else if (sourceRead.values.length || targetRead.values.length) {
+      if (!sameMultiset(sourceRead.values, targetRead.values)) {
         withFindings(findings, row, 'number', 'medium',
-          '数字不一致：原文 [' + sourceNumbers.join(' ') + ']，译文 [' + targetNumbers.join(' ') + ']');
+          '数字不一致：原文 [' + sourceRead.values.join(' ') + ']，译文 [' +
+          targetRead.values.join(' ') + ']');
       }
     }
 
