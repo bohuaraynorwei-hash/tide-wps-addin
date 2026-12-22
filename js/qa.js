@@ -289,8 +289,6 @@
       // newline is reported as the count error it is.
       var sourceNlCount = sourceNl + sourceReal;
       var targetNlCount = targetNl + targetReal;
-      var reprMismatch = (sourceNl > 0 && targetReal > 0 && targetNl === 0)
-        || (sourceReal > 0 && targetNl > 0 && targetReal === 0);
       var counts = function (literal, real) {
         return '（\\n ' + literal + '，实际换行 ' + real + '）';
       };
@@ -299,20 +297,14 @@
         withFindings(findings, row, 'placeholder', 'high',
           '换行符总数不一致：原文 ' + sourceNlCount + counts(sourceNl, sourceReal) +
           '，译文 ' + targetNlCount + counts(targetNl, targetReal), ['\\n']);
-      } else if (reprMismatch) {
-        // Same total, two encodings: one medium finding, nothing suppressed.
+      } else if (sourceNl !== targetNl || sourceReal !== targetReal) {
+        // Same total, different mix of literal and real breaks: one medium
+        // finding in either direction. The old check only fired when one side
+        // was pure literal and the other pure real, so a mixed side slipped
+        // through as two high findings (or none).
         withFindings(findings, row, 'placeholder', 'medium',
-          '换行符表示不一致：总数相同（' + sourceNlCount + '），一处用 \\n、一处用实际换行',
-          []);
-      } else {
-        if (sourceNl !== targetNl) {
-          withFindings(findings, row, 'placeholder', 'high',
-            '换行符 \\n 数量不一致：原文 ' + sourceNl + '，译文 ' + targetNl, ['\\n']);
-        }
-        if (sourceReal !== targetReal) {
-          withFindings(findings, row, 'placeholder', 'high',
-            '实际换行数量不一致：原文 ' + sourceReal + '，译文 ' + targetReal, []);
-        }
+          '换行符表示不一致：总数相同（' + sourceNlCount + '），原文' + counts(sourceNl, sourceReal) +
+          '，译文' + counts(targetNl, targetReal), []);
       }
 
       var colorRe = /<\/?color[^>]*>/gi;
