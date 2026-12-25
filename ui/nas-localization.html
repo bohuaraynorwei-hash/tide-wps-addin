@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Localization versions · NAS</title>
+<style>
+:root{font:15px/1.45 system-ui,-apple-system,sans-serif;color:#17202a;background:#f5f7fb}
+body{max-width:1120px;margin:0 auto;padding:24px}.bar{display:flex;justify-content:space-between;align-items:center;gap:12px}h1{margin:0;font-size:24px}small,.muted{color:#667085}
+.grid{display:grid;grid-template-columns:320px 1fr;gap:16px;margin-top:18px}
+.card{background:#fff;border:1px solid #dfe5ee;border-radius:14px;padding:16px;box-shadow:0 2px 8px #1018280d}
+label{display:block;font-weight:600;margin:10px 0 4px}input,button,select{font:inherit}input,select{width:100%;box-sizing:border-box;padding:9px;border:1px solid #cbd5e1;border-radius:8px}
+button{border:0;border-radius:8px;padding:9px 13px;background:#2563eb;color:#fff;cursor:pointer}button.ghost{background:#eef2ff;color:#1d4ed8}
+.drop{border:2px dashed #93c5fd;border-radius:12px;padding:24px;text-align:center;background:#eff6ff;cursor:pointer}.drop.drag{background:#dbeafe;border-color:#2563eb}
+.drop input{display:none}.drop strong{display:block;font-size:16px}.drop span{display:block;margin-top:5px;color:#64748b}
+.nas-picker{display:flex;gap:8px}.nas-picker input{flex:1}.nas-files{margin-top:8px;max-height:180px;overflow:auto;border:1px solid #edf0f5;border-radius:8px}.nas-file{display:flex;justify-content:space-between;width:100%;background:#fff;color:#344054;border-radius:0;border-bottom:1px solid #edf0f5;text-align:left}.nas-file small{color:#667085}
+.status{margin-top:10px;min-height:24px}.status.error{color:#b42318}.status.ok{color:#067647}
+.toolbar{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px}.toolbar input{max-width:220px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;padding:9px 7px;border-bottom:1px solid #edf0f5;vertical-align:top}th{color:#475467;font-weight:600}
+.badge{display:inline-block;padding:2px 7px;border-radius:999px;background:#eef2ff;color:#3730a3}.empty{padding:30px;text-align:center;color:#667085}
+@media(max-width:760px){.grid{grid-template-columns:1fr}body{padding:14px}}
+</style>
+</head>
+<body>
+<div class="bar"><div><h1>Localization versions</h1><div class="muted">Immutable files, validation, history and rollback metadata on the NAS</div></div><button id="refresh" class="ghost">Refresh</button></div>
+<div class="grid">
+<section class="card">
+<label for="project">Project</label><input id="project" value="fishing-game">
+<label for="locale">Locale</label><input id="locale" value="en-US">
+<label for="asset">Asset name</label><input id="asset" placeholder="strings">
+<label for="note">Note</label><input id="note" maxlength="500" placeholder="Build, ticket or review note">
+<label for="nasPath">Choose a file already stored on NAS</label><div class="nas-picker"><input id="nasPath" placeholder="NAS folder, for example localization/inbox"><button id="nasBrowse" class="ghost" type="button">Browse NAS</button></div><div id="nasFiles" class="nas-files" hidden></div>
+<div id="drop" class="drop" tabindex="0"><input id="file" type="file" accept=".xlsx,.csv,.json,.yaml,.yml,.po,.zip,.txt"><strong>Drop a localization file here</strong><span>Accepts XLSX, CSV, JSON, YAML, PO, ZIP and TXT · 25 MiB max</span></div>
+<div id="status" class="status muted">Ready. Files are stored as immutable versions.</div>
+<button id="upload" style="width:100%;margin-top:10px" disabled>Upload version</button>
+<p class="muted"><small>For a Vercel deployment, set <code>window.NAS_LOCALIZATION_API_BASE</code> to an authenticated HTTPS NAS gateway. Direct browser access to a private NAS is not assumed.</small></p>
+</section>
+<section class="card">
+<div class="toolbar"><strong>Version history</strong><input id="filter" type="search" placeholder="Filter filename, locale or hash"></div>
+<div id="list" class="empty">Loading…</div>
+</section>
+</div>
+<script>
+(function(){
+'use strict';
+const API=(window.NAS_LOCALIZATION_API_BASE||location.origin).replace(/\/$/,'');
+const $=id=>document.getElementById(id);
+const allowed=/\.(xlsx|csv|json|ya?ml|po|zip|txt)$/i;
+let selected=null, rows=[];
+function setStatus(text,kind){$('status').textContent=text;$('status').className='status '+(kind||'muted')}
+function query(){const p=new URLSearchParams({project:$('project').value.trim(),locale:$('locale').value.trim()});return p.toString()}
+async function request(path,options){const r=await fetch(API+path,Object.assign({credentials:'include'},options||{}));const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.message||d.error||('HTTP '+r.status));return d}
+function render(){const q=$('filter').value.trim().toLowerCase();const list=rows.filter(x=>!q||JSON.stringify(x).toLowerCase().includes(q));if(!list.length){$('list').className='empty';$('list').textContent='No versions yet.';return}const t=document.createElement('table');t.innerHTML='<thead><tr><th>Version</th><th>File</th><th>Locale</th><th>Status</th><th>Uploaded</th><th>Checksum</th><th></th></tr></thead>';const b=document.createElement('tbody');list.forEach(x=>{const tr=document.createElement('tr');tr.innerHTML='<td>'+x.version+'</td><td>'+x.filename+'<br><span class="muted">'+x.asset+'</span></td><td>'+x.locale+'</td><td><span class="badge">'+x.status+'</span></td><td>'+new Date(x.uploadedAt).toLocaleString()+'<br><span class="muted">'+x.uploadedBy+'</span></td><td><code>'+x.sha256.slice(0,16)+'…</code></td><td><button class="ghost" data-rollback="'+x.id+'">Rollback</button></td>';b.appendChild(tr)});t.appendChild(b);$('list').className='';$('list').textContent='';$('list').appendChild(t)}
+async function load(){try{const d=await request('/api/private-wps-ai/localization/versions?'+query());rows=d.versions||[];render()}catch(e){$('list').className='empty';$('list').textContent=e.message}}
+function choose(file){if(!file)return;if(!allowed.test(file.name)){setStatus('Unsupported file type. Choose XLSX, CSV, JSON, YAML, PO, ZIP or TXT.','error');return}if(file.size>25*1024*1024){setStatus('File exceeds the 25 MiB limit.','error');return}selected=file;$('upload').disabled=false;setStatus(file.name+' ready · '+Math.ceil(file.size/1024)+' KiB','ok')}
+async function loadNasFiles(){try{const path=$('nasPath').value.trim().replace(/\\/g,'/').replace(/\.\./g,'');const d=await request('/api/files?path='+encodeURIComponent(path));const box=$('nasFiles');box.hidden=false;box.textContent='';(d.items||[]).forEach(item=>{const b=document.createElement('button');b.type='button';b.className='nas-file';b.innerHTML='<span>'+(item.dir?'📁':'📄')+' '+item.name+'</span><small>'+(item.dir?'Folder':Math.ceil(item.size/1024)+' KiB')+'</small>';b.onclick=async()=>{const next=path?path+'/'+item.name:item.name;if(item.dir){$('nasPath').value=next;loadNasFiles();return}try{const response=await fetch(API+'/api/download?path='+encodeURIComponent(next),{credentials:'include'});if(!response.ok)throw Error('NAS download failed ('+response.status+')');choose(new File([await response.blob()],item.name,{type:response.headers.get('Content-Type')||'application/octet-stream'}))}catch(error){setStatus(error.message,'error')}};box.appendChild(b)})}catch(error){setStatus(error.message,'error')}}
+$('drop').onclick=()=>$('file').click();$('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('drag')};$('drop').ondragleave=()=>$('drop').classList.remove('drag');$('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('drag');choose(e.dataTransfer.files[0])};$('file').onchange=e=>choose(e.target.files[0]);$('filter').oninput=render;$('refresh').onclick=load;
+$('nasBrowse').onclick=loadNasFiles;
+$('upload').onclick=async()=>{if(!selected)return;const f=new FormData();f.append('project',$('project').value.trim()||'default');f.append('locale',$('locale').value.trim()||'und');f.append('asset',$('asset').value.trim()||selected.name.replace(/\.[^.]+$/,''));f.append('note',$('note').value.trim());f.append('file',selected,selected.name);$('upload').disabled=true;setStatus('Uploading and hashing…');try{const d=await request('/api/private-wps-ai/localization/upload',{method:'POST',body:f});setStatus('Uploaded '+d.version.version+' · '+d.version.sha256.slice(0,16)+'…','ok');selected=null;$('file').value='';await load()}catch(e){setStatus(e.message,'error')}finally{$('upload').disabled=!selected}};
+$('list').onclick=async e=>{const btn=e.target.closest('[data-rollback]');if(!btn)return;if(!confirm('Create a new draft version from this file?'))return;try{const d=await request('/api/private-wps-ai/localization/rollback',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({versionId:btn.dataset.rollback})});setStatus('Rollback created '+d.version.version,'ok');await load()}catch(err){setStatus(err.message,'error')}};
+load();setInterval(load,5000);
+})();
+</script>
+</body>
+</html>
