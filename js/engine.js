@@ -8,7 +8,7 @@
  *  - Chinese terms match as exact substrings.
  *  - Latin terms match case-insensitively, but only on word boundaries.
  *  - At one position the longest term wins; overlapping hits are dropped.
- *  - Duplicate termbase entries are collapsed by (zh, en).
+ *  - Duplicate entries within one language share a pair and retain distinct notes.
  */
 (function (root) {
   'use strict';
@@ -23,60 +23,94 @@
     return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
 
-  function normaliseTerm(entry) {
+  function termNote(entry) {
+    if (!entry) return '';
+    var names = ['note', 'notes', 'remark', 'remarks', 'comment', 'comments', '备注', '備註', '注释', '註釋', '说明', '說明'];
+    for (var i = 0; i < names.length; i += 1) {
+      var value = entry[names[i]];
+      if (typeof value !== 'string' && typeof value !== 'number') continue;
+      var text = String(value).replace(/\r\n?/g, '\n').trim();
+      if (text) return text;
+    }
+    return '';
+  }
+
+  function normaliseTerm(entry, fallbackLang) {
     if (!entry || typeof entry !== 'object') return null;
     var zh = entry.zh || entry.source || entry.cn || entry['中文'] || '';
     var en = entry.en || entry.target || entry['英文'] || '';
     if (!zh) return null;
     return {
       uid: entry.uid || entry.id || entry.key || '',
-      lang: entry.lang || 'en',
+      lang: entry.lang || fallbackLang || 'en',
       zh: String(zh),
       en: String(en),
       status: entry.status || entry.state || '',
+      note: termNote(entry),
       variants: Array.isArray(entry.variants) ? entry.variants.slice() : [],
     };
   }
 
   /**
    * Parse the agreed TXT termbase format:
-   * UTF-8 with BOM, CRLF lines, one `source<TAB>target` pair per line.
+   * UTF-8 with BOM, one source / target / optional language / optional note per line.
    * A UTF-8 BOM and CR/LF are tolerated on any platform.
    */
   function parseTermTxt(text, targetLang) {
     var raw = String(text == null ? '' : text).replace(/^\uFEFF/, '');
     var fallbackLang = String(targetLang || 'en');
     var rows = [];
+    var noteIndex = -1;
     raw.split(/\r\n|\n|\r/).forEach(function (line) {
       if (!line.trim()) return;
       var parts = line.split('\t');
       var zh = String(parts[0] || '').trim();
       var en = String(parts[1] || '').trim();
       if (!zh || !en) return;
-      if (/^(source|term|中文|原文)$/i.test(zh) && /^(target|translation|英文|译文)$/i.test(en)) return;
-      var lang = String(parts[2] || fallbackLang).trim() || fallbackLang;
-      if (!/^[a-z]{2,3}(-[a-z]{2,4})?$/i.test(lang)) lang = fallbackLang;
-      rows.push({ zh: zh, en: en, lang: lang });
+      if (/^(source|term|中文|源文|原文|zh)$/i.test(zh) && /^(target|translation|英文|译文|en)$/i.test(en)) {
+        noteIndex = parts.findIndex(function (part) { return /^(备注|備註|注释|说明|notes?|comments?|remarks?)$/i.test(part.trim()); });
+        return;
+      }
+      var third = String(parts[2] || '').trim();
+      var hasLang = noteIndex !== 2 && /^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$/i.test(third);
+      var from = noteIndex >= 2 ? noteIndex : (hasLang || parts.length >= 4 ? 3 : 2);
+      rows.push({ zh: zh, en: en, lang: hasLang ? third : fallbackLang,
+        note: noteIndex >= 2 ? parts[noteIndex] : parts.slice(from).join('\t') });
     });
     return parseTermbase(rows);
   }
 
+  // Reserve column three for language, even when the note looks like a code.
+  function termTxtLine(term) {
+    var fields = [term.zh, term.en];
+    var note = termNote(term);
+    if (note || term.lang) fields.push(term.lang || '');
+    if (note) fields.push(note);
+    return fields.map(function (value) { return String(value || '').replace(/[\t\r\n]+/g, ' '); }).join('\t');
+  }
+
   /** Accept an array, {terms:[...]}, or {entries:[...]} and return clean terms. */
-  function parseTermbase(input) {
+  function parseTermbase(input, fallbackLang) {
     var list = [];
     if (Array.isArray(input)) list = input;
     else if (input && Array.isArray(input.terms)) list = input.terms;
     else if (input && Array.isArray(input.entries)) list = input.entries;
     else if (input && Array.isArray(input.glossary)) list = input.glossary;
 
-    var seen = {};
+    var seen = Object.create(null);
     var out = [];
     for (var i = 0; i < list.length; i += 1) {
-      var term = normaliseTerm(list[i]);
+      var term = normaliseTerm(list[i], fallbackLang);
       if (!term) continue;
-      var key = term.zh + '\u0000' + term.en;
-      if (seen[key]) continue;
-      seen[key] = true;
+      var key = term.lang + '\u0000' + term.zh + '\u0000' + term.en;
+      var prior = seen[key];
+      if (prior) {
+        if (term.note && ('\n' + prior.note + '\n').indexOf('\n' + term.note + '\n') < 0) {
+          prior.note = prior.note ? prior.note + '\n' + term.note : term.note;
+        }
+        continue;
+      }
+      seen[key] = term;
       out.push(term);
     }
     out.sort(function (a, b) {
@@ -156,6 +190,7 @@
             zh: hit.term.zh,
             en: hit.term.en,
             status: hit.term.status,
+            note: hit.term.note || '',
             matched: hit.matched,
           };
         }),
@@ -178,6 +213,7 @@
             en: row.matches[m].en,
             uid: row.matches[m].uid,
             status: row.matches[m].status,
+            note: row.matches[m].note || '',
             rows: [],
           };
           order.push(key);
@@ -307,6 +343,8 @@
     checkTokens: checkTokens,
     parseTermbase: parseTermbase,
     parseTermTxt: parseTermTxt,
+    termTxtLine: termTxtLine,
+    termNote: termNote,
     findMatches: findMatches,
     scanRows: scanRows,
     groupByTerm: groupByTerm,

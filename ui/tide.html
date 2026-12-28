@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tide · 术语审校</title>
-  <link rel="stylesheet" href="tide.css?b=20261225093838">
+  <link rel="stylesheet" href="tide.css?b=20261228144518">
 </head>
 <body>
   <header class="bar">
@@ -254,7 +254,7 @@
       <div class="field">
         <label>术语命中 <span class="count" id="freeTermCount"></span></label>
         <table id="freeTermTable" hidden>
-          <thead><tr><th>中文</th><th>英文</th><th></th></tr></thead>
+          <thead><tr><th>中文</th><th>英文</th><th data-i18n="term.note">备注</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
         <div class="hint" id="freeTermEmpty" data-i18n="free.termEmpty">没有命中术语。</div>
@@ -535,7 +535,7 @@
       </div>
       <div class="field">
         <label>本页列映射</label>
-        <div class="colrow" style="grid-template-columns:1fr 1fr;gap:8px">
+        <div class="colrow" style="grid-template-columns:repeat(3,minmax(0,1fr));gap:8px">
           <div class="colfield">
             <label>源文列</label>
             <input id="termColSource" placeholder="C" style="padding:8px 10px;border:1px solid var(--hair-strong);background:var(--card);border-radius:var(--radius-sm);font:12px var(--mono)">
@@ -544,11 +544,15 @@
             <label>译文列</label>
             <input id="termColTarget" placeholder="F" style="padding:8px 10px;border:1px solid var(--hair-strong);background:var(--card);border-radius:var(--radius-sm);font:12px var(--mono)">
           </div>
+          <div class="colfield">
+            <label for="termColNote" data-i18n="term.noteColumn">备注列</label>
+            <input id="termColNote" maxlength="3" placeholder="自动" data-i18n-ph="term.noteAuto">
+          </div>
         </div>
         <div class="hint" style="margin-top:6px" data-i18n="term.columnHint">改完点「刷新」按新列重新统计命中；这里只影响命中统计，不改术语表内容。</div>
       </div>
       <div class="field">
-        <label data-i18n="term.searchLabel">搜索术语（中文或英文，支持片段与近似）</label>
+        <label data-i18n="term.searchLabel">搜索原文、译文或备注</label>
         <input id="termSearch" type="search" placeholder="如：宝箱 / chest / rod" data-i18n-ph="term.searchPlaceholder" title="Ctrl+V 粘贴 · Esc 清空">
       </div>
       <div class="toolbar">
@@ -557,7 +561,7 @@
       </div>
       <div class="hint" id="termRefreshStatus"></div>
       <table id="termTable" hidden>
-        <thead><tr><th>中文</th><th id="termTargetHeader">英文</th></tr></thead>
+        <thead><tr><th>中文</th><th id="termTargetHeader">英文</th><th data-i18n="term.note">备注</th></tr></thead>
         <tbody></tbody>
       </table>
       <div class="empty" id="termEmpty" data-i18n="term.empty">尚未导入术语表。NAS 未连接时可在上方「导入本地术语」导入 JSON、xlsx 或 TXT。</div>
@@ -623,11 +627,16 @@
           </div>
           <div class="nas-sub">登录 · 管理平台</div>
         </div>
-        <span class="nas-build" id="nasBuild">构建 202612021605</span>
+        <span class="nas-build" id="nasBuild">构建 20261228144518</span>
       </div>
-      <div class="nas-server"><span class="dot"></span><span id="nasServerLabel">192.168.22.238:8443</span></div>
+      <div class="nas-server"><span class="dot"></span><span id="nasServerLabel">未设置 NAS 地址</span></div>
       <div id="nasLoginBox" class="nas-authcard">
         <div class="nas-section-title">登录 NAS</div>
+        <div class="field">
+          <label for="nasOrigin">NAS 地址（HTTPS）</label>
+          <input id="nasOrigin" type="url" placeholder="https://nas.example.com" spellcheck="false" autocomplete="off">
+          <div class="hint">请向管理员确认地址。登录成功后，地址仅保存在本设备。</div>
+        </div>
         <div class="field">
           <label>NAS 账号</label>
           <input id="nasUser" placeholder="账号">
@@ -702,7 +711,7 @@
           <span class="hint" id="termFileName" data-i18n="file.none">未选择任何文件</span>
         </div>
       </div>
-      <div class="note" data-i18n="settings.importHint">支持 .xlsx、.xls、JSON 与 TXT。TXT 使用 UTF-8 BOM + CRLF，每行“源语 TAB 译文 [TAB 语言代码]”；语言代码缺省时使用当前目标语言。也支持完整本地化表：自动识别多组源文/目标列，按目标语言导入。JSON 格式：[{"zh":"刺鱼","en":"Hook"}] 或 {"terms":[…]}</div>
+      <div class="note" data-i18n="settings.importHint">支持 XLSX、XLS、JSON 和 TXT。Excel 可用「备注」或 Notes 列，按目标语识别多组原文和译文。JSON 示例 [{"zh":"刺鱼","en":"Hook","note":"动词"}]。TXT 使用 UTF-8 BOM + CRLF，各列以 Tab 分隔，依次为原文、译文、语言代码、备注。后两列可省略，语言留空时使用当前目标语。</div>
       <div class="field">
         <label id="columnsLabel">列设置（用于当前表）</label>
         <div class="hint" style="margin-bottom:8px" data-i18n="settings.columnHint">填列字母，不是列名。在 WPS 里点一下该列任意单元格，左上角名称框显示如 C12，字母 C 就是列。示例：C=中文原文，F=目标语言译文。</div>
@@ -760,7 +769,7 @@
       <hr class="rule">
       <h3 class="sub">AI 代理平台</h3>
       <label class="chk"><input type="checkbox" id="useAIProxy"> <span>使用代理平台（其他设备共享服务）</span></label>
-      <div class="field"><label>代理地址</label><input id="aiProxyUrl" placeholder="http://192.168.1.10:8915"></div>
+      <div class="field"><label>代理地址</label><input id="aiProxyUrl" placeholder="https://proxy.example.com"></div>
       <div class="field"><label>设备令牌</label><input id="aiProxyToken" type="password" placeholder="由代理管理员生成"></div>
       <div class="toolbar">
         <button class="act" id="btnSaveAIProxy">保存代理设置</button>
@@ -814,17 +823,18 @@
   </div>
 
   <script src="../vendor/xlsx.full.min.js"></script>
-  <script src="../js/engine.js"></script>
-  <script src="../js/langs.js"></script>
+  <script src="../js/engine.js?b=20261228144518"></script>
+  <script src="../js/langs.js?b=20261228144518"></script>
   <script src="../js/morph.js"></script>
   <script src="../js/tm.js"></script>
-  <script src="../js/qa.js"></script>
+  <script src="../js/number-words.js?b=20261228144518"></script>
+  <script src="../js/qa.js?b=20261228144518"></script>
   <script src="../js/crypto.js"></script>
   <script src="i18n-static.js?b=202612070950"></script>
-  <script src="i18n-patch.js?b=202612070950"></script>
-  <script src="i18n.js?b=20261225093838"></script>
+  <script src="i18n-patch.js?b=20261228144518"></script>
+  <script src="i18n.js?b=20261228144518"></script>
   <script src="nas-config.js?v=202611041500"></script>
-  <script src="tide.js?b=20261225093838"></script>
-  <script src="onboarding.js?b=20261225093838"></script>
+  <script src="tide.js?b=20261228144518"></script>
+  <script src="onboarding.js?b=20261228144518"></script>
 </body>
 </html>

@@ -9,6 +9,8 @@
   'use strict';
 
   var SEVERITY_ORDER = { high: 0, medium: 1, low: 2 };
+  var numberWords = typeof module !== 'undefined' && module.exports && typeof require === 'function'
+    ? require('./number-words.js') : root.TideNumberWords;
 
   // The pane translates Chinese sources; callers can override via sourceLang.
   var DEFAULT_SOURCE_LANG = 'zh-CN';
@@ -88,7 +90,14 @@
   }
 
   function readNumbers(text, conv) {
-    var tokens = maskNonNumbers(text).match(/\d+(?:[.,]\d+)*%?/g) || [];
+    // Normalise the glyphs, leaving separator interpretation to readNumber.
+    var masked = maskNonNumbers(String(text || '')
+      .replace(/([０-９])([．，])(?=[０-９])/g, function (_, digit, mark) {
+        return digit + (mark === '．' ? '.' : ',');
+      })
+      .replace(/[０-９％]/g, function (s) { return String.fromCharCode(s.charCodeAt(0) - 0xFEE0); })
+      .replace(/[๐-๙]/g, function (s) { return String(s.charCodeAt(0) - 0x0E50); }));
+    var tokens = masked.match(/\d+(?:[.,]\d+)*%?/g) || [];
     var values = [];
     var ambiguous = [];
     tokens.forEach(function (token) {
@@ -96,7 +105,7 @@
       values.push(read.value);
       if (read.ambiguous) ambiguous.push(token);
     });
-    return { values: values.sort(), ambiguous: ambiguous };
+    return { values: values.sort(), ambiguous: ambiguous, masked: masked };
   }
 
   function sameMultiset(a, b) {
@@ -330,10 +339,17 @@
         ']，译文 [' + targetRead.values.join(' ') + ']（含歧义分隔符 ' +
         sourceRead.ambiguous.concat(targetRead.ambiguous).join(' ') + '）');
     } else if (sourceRead.values.length || targetRead.values.length) {
+      // Preserve digit-only verdicts, including ambiguity. Try words only for
+      // an actual unmatched digit, so ordinary prose never creates findings.
       if (!sameMultiset(sourceRead.values, targetRead.values)) {
-        withFindings(findings, row, 'number', 'medium',
-          '数字不一致：原文 [' + sourceRead.values.join(' ') + ']，译文 [' +
-          targetRead.values.join(' ') + ']');
+        var resolved = numberWords
+          ? numberWords.resolve(sourceRead, opts.sourceLang || DEFAULT_SOURCE_LANG, targetRead, opts.lang || 'en')
+          : { source: sourceRead.values, target: targetRead.values };
+        if (!sameMultiset(resolved.source, resolved.target)) {
+          withFindings(findings, row, 'number', 'medium',
+            '数字不一致：原文 [' + resolved.source.join(' ') + ']，译文 [' +
+            resolved.target.join(' ') + ']');
+        }
       }
     }
 

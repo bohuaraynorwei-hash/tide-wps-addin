@@ -223,6 +223,17 @@ tr:last-child td{border-bottom:0}
 td.num,th.num{font:400 11.5px/1.4 var(--mono);color:var(--label-3);white-space:nowrap}
 tr:hover td{background:rgba(0,0,0,.018)}
 
+#termColNote{padding:8px 10px;border:1px solid var(--hair-strong);background:var(--card);border-radius:var(--radius-sm);font:12px var(--mono)}
+#panel-terms .colfield input{width:100%;min-width:0;box-sizing:border-box}
+#termTable,#freeTermTable{table-layout:fixed}
+#termTable th:last-child{width:37%}
+#freeTermTable th:last-child{width:60px}
+#termTable td,#freeTermTable td,#termTable th,#freeTermTable th{overflow-wrap:anywhere;white-space:normal;line-height:1.5}
+#termTable .term-note,#freeTermTable .term-note,.term-note{color:var(--label-2);white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;cursor:text}
+.term-note:empty::after{content:"—";color:var(--label-3)}
+.term-note-group{font-weight:600;color:var(--label-2);padding-top:14px}
+.pair .term-note{font:12px/1.5 var(--font)}
+
 mark{background:rgba(255,204,0,.38);color:inherit;padding:0 1px;border-radius:2px}
 .pair{font:400 11.5px/1.6 var(--mono);color:var(--accent)}
 .zh{font-size:12.5px;line-height:1.6}

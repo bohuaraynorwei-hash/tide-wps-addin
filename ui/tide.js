@@ -53,7 +53,7 @@
     tm: [],
     qaFindings: [],
     qaMode: '全部检查',
-    nas: { base: 'https://192.168.22.238:8443', token: '', user: '', projects: [], pid: null,
+    nas: { base: '', token: '', user: '', projects: [], pid: null,
       langs: [], lang: '', items: [], total: 0, offset: 0, q: '', loaded: false,
       termsCache: {}, termbases: {}, assignedProjects: [], termbasesLoading: false, termProject: null, cacheProject: '',
       tasks: [], tasksLoading: false, activeTask: null, taskIndex: -1,
@@ -672,7 +672,7 @@
     showToast('已应用列映射：原文 ' + source + ' / 译文 ' + target);
   }
 
-  function buildRows(sheetOverride, silent) {
+  function buildRows(sheetOverride, silent, forTerms) {
     var sheet = sheetOverride || currentSheet();
     if (!sheet) return { error: 'not-in-wps' };
     var used = sheet.UsedRange;
@@ -711,6 +711,15 @@
     groups.forEach(function (group, groupIndex) {
       var groupSrc = colToNumber(group.sourceCol) - startCol;
       var groupTgt = colToNumber(group.targetCol) - startCol;
+      var noteIdx = -1;
+      if (forTerms) {
+        var manualNote = readJSON(termNoteKey(sheet), '');
+        if (manualNote) noteIdx = colToNumber(manualNote) - startCol;
+        else for (var h = 0; h <= headerAt && noteIdx < 0; h += 1) {
+          noteIdx = termNoteColumn(grid[h] || [], groupSrc, groupTgt);
+        }
+        if (noteIdx === groupSrc || noteIdx === groupTgt) noteIdx = -1;
+      }
       for (var r = headerAt + 1; r < grid.length; r += 1) {
         var source = cellText(grid, r, groupSrc);
         if (!source.trim()) continue;
@@ -727,6 +736,7 @@
           // A blocked group has no EN column; never mirror the neighbour's text.
           target: group.blocked ? '' : (groupTgt >= 0 ? cellText(grid, r, groupTgt) : '')
         });
+        if (forTerms && noteIdx >= 0) rows[rows.length - 1].note = cellText(grid, r, noteIdx).trim();
       }
     });
     rows.sort(function (a, b) { return (a.row - b.row) || (a.group - b.group); });
@@ -855,7 +865,9 @@
       tr.appendChild(tdSource);
       var tdPair = document.createElement('td');
       row.matches.forEach(function (match) {
-        tdPair.appendChild(textNode('div', (match.zh || '') + ' → ' + (match.en || '—'), 'pair'));
+        var pair = textNode('div', (match.zh || '') + ' → ' + (match.en || '—'), 'pair');
+        if (match.note) pair.appendChild(textNode('div', match.note, 'term-note'));
+        tdPair.appendChild(pair);
       });
       tr.appendChild(tdPair);
       var tdCopy = document.createElement('td');
@@ -895,7 +907,8 @@
     if (!q) return { rows: list, fuzzy: false };
     var direct = list.filter(function (t) {
       return String(t.zh || '').toLowerCase().indexOf(q) > -1 ||
-             String(t.en || '').toLowerCase().indexOf(q) > -1;
+             String(t.en || '').toLowerCase().indexOf(q) > -1 ||
+             String(t.note || '').toLowerCase().indexOf(q) > -1;
     });
     if (direct.length) return { rows: direct, fuzzy: false };
     var scored = [];
@@ -910,9 +923,21 @@
     return { rows: scored.slice(0, 60).map(function (x) { return x.term; }), fuzzy: true };
   }
 
+  // Notes are read-only. Their mapping must not change the translation write target.
+  function termNoteKey(sheet) {
+    var file = '';
+    try {
+      var book = sheet && sheet.Parent;
+      file = book && (book.FullName || book.Name) || '';
+    } catch (err) { /* A protected sheet can hide its parent workbook. */ }
+    return 'tide.noteColumn.' + JSON.stringify([file, sheet && sheet.Name || '']);
+  }
+
   // Re-read the sheet with whatever column letters are in the inputs right now,
   // so a mapping change is visible without visiting 设置 → 保存 first.
   function syncTermColumns() {
+    state.termSheetRows = [];
+    if ($('termColNote')) $('termColNote').value = readJSON(termNoteKey(currentSheet()), '');
     if ($('termColSource')) $('termColSource').value = state.settings.sourceCol || 'C';
     if ($('termColTarget')) $('termColTarget').value = state.settings.targetCol || 'F';
   }
@@ -952,7 +977,7 @@
     var src = cols.src;
     var tgt = cols.tgt;
 
-    var result = buildRows();
+    var result = buildRows(null, false, true);
     if (result.error) {
       $('termRefreshStatus').textContent = '未连接 WPS，无法刷新。';
       renderTerms();
@@ -970,8 +995,9 @@
 
   function termSheetRowsForQuery(query) {
     var rows = state.termSheetRows;
+    if (rows && rows.length && rows[0].sheet !== activeSheetName()) rows = [];
     if (!rows || !rows.length) {
-      var result = buildRows();
+      var result = buildRows(null, false, true);
       if (result && !result.error) {
         rows = result.rows;
         state.termSheetRows = rows;
@@ -983,8 +1009,17 @@
     if (!q) return [];
     return rows.filter(function (row) {
       return String(row.source || '').toLowerCase().indexOf(q) > -1 ||
-        String(row.target || '').toLowerCase().indexOf(q) > -1;
+        String(row.target || '').toLowerCase().indexOf(q) > -1 ||
+        String(row.note || '').toLowerCase().indexOf(q) > -1;
     }).slice(0, 300);
+  }
+
+  function appendNote(row, note) {
+    var cell = textNode('td', note || '', 'term-note');
+    if (note) cell.title = note;
+    // Selecting or copying a note must not jump the workbook to another cell.
+    cell.addEventListener('click', function (event) { event.stopPropagation(); });
+    row.appendChild(cell);
   }
 
   function renderTermSheetRows(rows, query) {
@@ -996,10 +1031,25 @@
     $('termCount').textContent = rows.length + ' 行 · 当前表';
     table.hidden = false;
     $('termEmpty').hidden = true;
+    var annotated = Object.create(null);
+    var notes = Object.create(null);
+    var related = [];
+    var q = String(query || '').toLowerCase();
+    currentTerms().forEach(function (term) {
+      if (!term.note) return;
+      var key = term.zh + '\u0000' + term.en;
+      notes[key] = term.note;
+      if (related.length < 300 && [term.zh, term.en, term.note].some(function (v) {
+        return String(v || '').toLowerCase().indexOf(q) >= 0;
+      })) related.push(term);
+    });
     rows.forEach(function (row) {
       var tr = document.createElement('tr');
       tr.appendChild(textNode('td', row.source || ''));
       tr.appendChild(textNode('td', row.target || '—'));
+      var key = row.source + '\u0000' + row.target;
+      appendNote(tr, row.note || notes[key]);
+      if (!row.note || row.note === notes[key]) annotated[key] = true;
       tr.classList.add('rowlink');
       tr.addEventListener('click', function (event) {
         if (event.target && event.target.tagName === 'BUTTON') return;
@@ -1007,6 +1057,26 @@
       });
       body.appendChild(tr);
     });
+    // Keep sheet results first without hiding glossary notes for partial matches.
+    var extra = related.filter(function (term) { return !annotated[term.zh + '\u0000' + term.en]; });
+    if (extra.length) {
+      var heading = document.createElement('tr');
+      var label = textNode('td', tr('tab.terms', '术语') + ' · ' + extra.length, 'term-note-group');
+      label.colSpan = 3;
+      heading.appendChild(label);
+      body.appendChild(heading);
+      extra.forEach(function (term) { appendTermRow(body, term); });
+    }
+  }
+
+  function appendTermRow(body, term) {
+    var row = document.createElement('tr');
+    row.appendChild(textNode('td', term.zh || ''));
+    row.appendChild(textNode('td', term.en || '—'));
+    appendNote(row, term.note);
+    row.classList.add('rowlink');
+    row.addEventListener('click', function () { jumpToText(term.zh, 'source', $('termEmpty')); });
+    body.appendChild(row);
   }
 
   function renderTerms() {
@@ -1038,17 +1108,7 @@
     table.hidden = rows.length === 0;
     $('termEmpty').hidden = rows.length > 0;
     $('termEmpty').textContent = query ? tr('term.noMatch', '没有匹配的术语，换个词试试。') : tr('term.isEmpty', '术语表为空。');
-    rows.forEach(function (term) {
-      var tr = document.createElement('tr');
-      tr.appendChild(textNode('td', term.zh || ''));
-      tr.appendChild(textNode('td', term.en || '—'));
-      tr.classList.add('rowlink');
-      tr.addEventListener('click', function (event) {
-        if (event.target && event.target.tagName === 'BUTTON') return;
-        jumpToText(term.zh, 'source', $('termEmpty'));
-      });
-      body.appendChild(tr);
-    });
+    rows.forEach(function (term) { appendTermRow(body, term); });
   }
 
   var TERM_DB = 'tide.terms';
@@ -1094,6 +1154,7 @@
     // payload compact; if localStorage quota is exceeded, use IndexedDB.
     var compact = (state.terms || []).map(function (term) {
       var item = { zh: term.zh, en: term.en, lang: term.lang || 'en', status: term.status || 'approved' };
+      if (term.note) item.note = term.note;
       if (term.variants && term.variants.length) item.variants = term.variants;
       return item;
     });
@@ -1347,7 +1408,7 @@
           ? parseWorkbook(reader.result)
           : isTxt
             ? window.TideEngine.parseTermTxt(String(reader.result), state.settings.targetLang || 'en')
-            : window.TideEngine.parseTermbase(JSON.parse(String(reader.result)));
+            : window.TideEngine.parseTermbase(JSON.parse(String(reader.result)), state.settings.targetLang);
         if (!parsed.length) throw new Error('没有解析到有效术语；TXT 每行需要“源语 TAB 译文”。');
         var langCode = state.settings.targetLang || 'en';
         var terms = parsed.map(function (term) {
@@ -1406,6 +1467,7 @@
   }
 
   function refreshTermLanguage() {
+    state.termSheetRows = [];
     setTerms(state.terms, state.termsMeta);
     renderTerms();
     loadEntries();
@@ -1597,6 +1659,7 @@
     }
     state.sheetMismatch = '';
     loadEntries();
+    if (state.lastTab === 'terms') { syncTermColumns(); renderTerms(); }
     renderEntry();
     $('entryCheck').textContent = '工作表已切换到 ' + name + '，条目已更新';
     return true;
@@ -3796,7 +3859,11 @@
           var translated = rows.filter(function (row) { return String(row.target || '').trim(); }).length;
           var stats = window.TideTM.analyze(rows.map(function (r) { return r.source; }), tmIndex());
           var issues = 0;
-          try { issues = window.TideQA.runQA(rows.slice(0, 2000), state.matchTerms, {}).length; } catch (err) { issues = 0; }
+          try {
+            issues = window.TideQA.runQA(rows.slice(0, 2000), state.matchTerms, {
+              lang: state.settings.targetLang || 'en', sourceLang: state.settings.sourceLang || 'zh-CN'
+            }).length;
+          } catch (err) { issues = 0; }
           results.push({
             name: sheet.Name, total: rows.length, translated: translated,
             empty: rows.length - translated, leverage: stats.leveragePct, issues: issues
@@ -4260,7 +4327,7 @@
       var chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'term-chip';
-      chip.title = '采用此术语并填入译文草稿';
+      chip.title = '采用此术语并填入译文草稿' + (term.note ? '\n' + term.note : '');
       var zh = document.createElement('b'); zh.textContent = term.zh || '';
       var arrow = document.createElement('span'); arrow.textContent = '→';
       var en = document.createElement('span'); en.textContent = term.en || '（无译文）';
@@ -5306,8 +5373,27 @@
     return false;
   }
 
-  function termColumnGroups(header) {
-    return [];
+  function isTermNoteHeader(cell) {
+    return /^(?:(?:术语|術語|中文|英文|译文|原文|翻译)?(?:备注|備註|注释|註釋|说明|說明)(?:列)?|(?:(?:term|translator|translation|source|target)\s+)?(?:notes?|remarks?|comments?)|примечание|комментарий|observaç(?:ão|ões)|ghi chú)$/i.test(String(cell || '').trim());
+  }
+
+  function termSourceHeader(cell) {
+    return isSourceHeader(cell) || /^(中文词条|中文术语|术语|源语|原词|term)$/i.test(String(cell || '').trim());
+  }
+
+  // Each repeated source block owns its own note. Never borrow from a neighbouring block.
+  function termNoteColumn(header, source, target) {
+    var start = source, end = header.length;
+    for (var c = source + 1; c < header.length; c += 1) {
+      if (c !== target && termSourceHeader(header[c])) { end = c; break; }
+    }
+    if (end === header.length && !header.slice(0, source).some(termSourceHeader)) start = 0;
+    var best = -1;
+    for (var i = Math.max(start, 0); i < end; i += 1) {
+      if (i === source || i === target || !isTermNoteHeader(header[i])) continue;
+      if (best < 0 || Math.abs(i - target) < Math.abs(best - target)) best = i;
+    }
+    return best;
   }
 
   // Termbase headers can have several English columns. Prefer the newest
@@ -5320,17 +5406,22 @@
     (header || []).forEach(function (cell, index) {
       var text = String(cell == null ? '' : cell).trim();
       if (!text) return;
-      if (map.zh === undefined && /中文词条|中文|源文|原文|source|^zh$/i.test(text)) map.zh = index;
+      if (isTermNoteHeader(text)) {
+        if (map.note === undefined) map.note = index;
+        return;
+      }
+      if (map.zh === undefined && (termSourceHeader(text) || /中文词条|中文|源文|原文|source|^zh$/i.test(text))) map.zh = index;
       else if (/最新修改英文|最新英文|最新译文|latest|newest/i.test(text)) latest.push(index);
       else if (/原表已修改英文|已修改英文|修改英文|modified/i.test(text)) modified.push(index);
-      else if (/原有英文|原英文|现有英文|英文|english|^en$/i.test(text)) original.push(index);
-      else if (map.note === undefined && /备注|注释|说明|note|comment/i.test(text)) map.note = index;
+      else if (/原有英文|原英文|现有英文|英文|english|^(en|译文|目标语|target|translation)$/i.test(text)) original.push(index);
     });
-    if (map.zh === undefined) map.zh = 0;
+    if (map.zh === undefined) map.zh = map.note === 0 ? 1 : 0;
     if (latest.length) map.approved = latest[0];
     if (modified.length) map.modified = modified[0];
     if (original.length) map.working = original[0];
-    if (map.approved === undefined && map.modified === undefined && map.working === undefined) map.working = 1;
+    if (map.approved === undefined && map.modified === undefined && map.working === undefined) {
+      map.working = header.findIndex(function (_, i) { return i !== map.zh && i !== map.note; });
+    }
     return map;
   }
 
@@ -5346,14 +5437,14 @@
     var langCode = state.settings.targetLang || 'en';
     var targetHeaders = termTargetHeaders();
 
-    function addTerm(zh, target, sheetName) {
+    function addTerm(zh, target, sheetName, note) {
       zh = String(zh == null ? '' : zh).trim();
       target = String(target == null ? '' : target).trim();
       if (!zh || !target) return;
       var key = zh + '\u0000' + target.toLowerCase();
-      if (seen[key]) return;
-      seen[key] = 1;
-      terms.push({ zh: zh, en: target, status: 'approved', lang: langCode, sheet: sheetName, note: '' });
+      // Keep the existing case-insensitive merge and let the engine retain every distinct note.
+      if (!seen[key]) seen[key] = target;
+      terms.push({ zh: zh, en: seen[key], status: 'approved', lang: langCode, sheet: sheetName, note: note });
     }
 
     workbook.SheetNames.forEach(function (name) {
@@ -5375,14 +5466,17 @@
         if (!targets.length) continue;
         var found = [];
         targets.forEach(function (targetCol) {
-          var sourceCol = -1;
+          var sourceCol = -1, beforeEnglish = -1;
           for (var j = targetCol - 1; j >= 0; j -= 1) {
             var value = String(line[j] == null ? '' : line[j]).trim();
-            if (/^(en|english|英文)$/i.test(value)) { sourceCol = j - 1; break; }
-            if (/^(source(\s*text)?|name|原文|源文|中文)$/i.test(value)) { sourceCol = j; break; }
+            if (termSourceHeader(value)) { sourceCol = j; break; }
+            if (/^(en|english|英文)$/i.test(value) && beforeEnglish < 0) beforeEnglish = j - 1;
           }
-          if (sourceCol < 0) sourceCol = targetCol - 1;
-          if (sourceCol >= 0 && sourceCol !== targetCol) found.push({ source: sourceCol, target: targetCol });
+          if (sourceCol < 0) sourceCol = beforeEnglish >= 0 ? beforeEnglish : targetCol - 1;
+          while (sourceCol >= 0 && isTermNoteHeader(line[sourceCol])) sourceCol -= 1;
+          if (sourceCol >= 0 && sourceCol !== targetCol) found.push({
+            source: sourceCol, target: targetCol, note: termNoteColumn(line, sourceCol, targetCol)
+          });
         });
         if (found.length) { headerAt = h; groups = found; break; }
       }
@@ -5391,7 +5485,7 @@
         for (var i = headerAt + 1; i < rows.length; i += 1) {
           var row = rows[i] || [];
           groups.forEach(function (group) {
-            addTerm(row[group.source], row[group.target], name);
+            addTerm(row[group.source], row[group.target], name, row[group.note]);
           });
         }
         return;
@@ -5409,7 +5503,7 @@
           var candidate = String(line2[targetIndexes[ti]] == null ? '' : line2[targetIndexes[ti]]).trim();
           if (candidate) { target = candidate; break; }
         }
-        addTerm(zh, target, name);
+        addTerm(zh, target, name, line2[map.note]);
       }
     });
 
@@ -5483,6 +5577,7 @@
       var tr = document.createElement('tr');
       tr.appendChild(textNode('td', term.zh));
       tr.appendChild(textNode('td', term.en || '—'));
+      appendNote(tr, term.note);
       var td = document.createElement('td');
       var use = document.createElement('button');
       use.className = 'act ghost';
@@ -5569,7 +5664,29 @@
   }
 
   function nasURL(path) {
+    if (!state.nas.base) throw new Error('请先设置 NAS 地址。');
     return state.nas.base.replace(/\/+$/, '') + path;
+  }
+
+  // Keep deployment-specific addresses on the host or on the user's device.
+  function nasOrigin(value) {
+    try {
+      var url = new URL(String(value || '').trim());
+      if (url.protocol !== 'https:' || url.username || url.password ||
+          url.pathname !== '/' || url.search || url.hash) return '';
+      return url.origin;
+    } catch (err) { return ''; }
+  }
+
+  function configureNasOrigin() {
+    var hosted = location.pathname.indexOf('/wps/') === 0 ? location.origin : '';
+    var managed = (window.NAS_CONFIG && window.NAS_CONFIG.base) || hosted;
+    state.nas.base = nasOrigin(managed || readJSON('tide.nas.origin', ''));
+    var input = $('nasOrigin');
+    if (input) {
+      input.value = state.nas.base;
+      input.readOnly = !!(managed && state.nas.base);
+    }
   }
 
   function readNasAuth() {
@@ -5577,13 +5694,15 @@
       var raw = localStorage.getItem(K.nasAuth);
       if (!raw) return null;
       var auth = JSON.parse(raw);
-      return auth && auth.token ? auth : null;
+      // Never forward a token from a different origin, including unbound legacy sessions.
+      return auth && auth.token && state.nas.base && auth.origin === state.nas.base ? auth : null;
     } catch (err) { return null; }
   }
 
   function saveNasAuth() {
     try {
-      localStorage.setItem(K.nasAuth, JSON.stringify({ token: state.nas.token, username: state.nas.user }));
+      writeJSON('tide.nas.origin', state.nas.base);
+      localStorage.setItem(K.nasAuth, JSON.stringify({ origin: state.nas.base, token: state.nas.token, username: state.nas.user }));
     } catch (err) { /* storage may be unavailable */ }
   }
 
@@ -5695,14 +5814,6 @@
     });
   }
 
-  function nasConsoleURL() {
-    try {
-      return new URL(state.nas.base).origin + "/";
-    } catch (err) {
-      return "https://192.168.22.238:8443/";
-    }
-  }
-
   function openExternalURL(url, hint, label) {
     if (hint) hint.textContent = label || ('正在打开：' + url);
     try {
@@ -5721,40 +5832,47 @@
 
   async function openNasConsole() {
     var hint = $('nasConsoleHint');
+    var origin = state.nas.token ? state.nas.base : nasOrigin($('nasOrigin').value);
+    if (!origin) { hint.textContent = '请先填写 NAS 的 HTTPS 地址。'; return; }
     if (state.nas.token) {
       if (hint) hint.textContent = '正在验证登录…';
       try {
         var response = await fetch(nasURL('/api/wps/sso'), { method: 'POST', headers: nasHeaders() });
         var data = await response.json().catch(function () { return {}; });
-        if (response.ok && data.path) {
+        if (response.ok && data.path && new URL(data.path, state.nas.base).origin === state.nas.base) {
           openExternalURL(new URL(data.path, state.nas.base).href, hint, '已登录，正在打开 NAS 操作台…');
           return;
         }
       } catch (err) { /* fall back to normal console */ }
     }
-    openExternalURL(nasConsoleURL(), hint);
+    openExternalURL(origin + '/', hint);
   }
 
   function renderNasServer() {
     var el = $('nasServerLabel');
     if (!el) return;
     try { el.textContent = new URL(state.nas.base).host; }
-    catch (err) { el.textContent = state.nas.base; }
+    catch (err) { el.textContent = '未设置 NAS 地址'; }
   }
 
   async function nasLogin() {
+    var origin = nasOrigin($('nasOrigin').value);
+    if (!origin) { $('nasStatus').textContent = '请输入完整的 NAS HTTPS 地址，可包含端口，不含路径。'; return; }
     var user = ($('nasUser').value || '').trim();
     var pass = $('nasPass').value || '';
     if (!user || !pass) { $('nasStatus').textContent = '请输入账号和密码。'; return; }
     $('nasStatus').textContent = '登录中…';
     try {
-      var response = await fetch(state.nas.base + '/api/wps/login', {
+      var response = await fetch(origin + '/api/wps/login', {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: user, password: pass })
       });
       var data = await response.json().catch(function () { return {}; });
       if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+      state.nas.base = origin;
+      renderNasServer();
       state.nas.token = data.token || '';
       state.nas.user = data.username || user;
       saveNasAuth();
@@ -7259,7 +7377,7 @@
         en: t.target || '',
         status: '',
         lang: state.settings.targetLang || 'en',
-        note: t.note || ''
+        note: window.TideEngine.termNote(t)
       };
     }).filter(function (t) { return t.zh || t.en; });
     var version = data.version != null ? Number(data.version) : (serverVersion || 0);
@@ -7889,10 +8007,7 @@
         $('settingsStatus').textContent = '当前没有可导出的术语。';
         return;
       }
-      var lines = state.terms.map(function (term) {
-        return String(term.zh || '').replace(/[\t\r\n]+/g, ' ') + '\t' +
-               String(term.en || '').replace(/[\t\r\n]+/g, ' ');
-      });
+      var lines = state.terms.map(window.TideEngine.termTxtLine);
       var blob = new Blob(['\uFEFF' + lines.join('\r\n') + '\r\n'], { type: 'text/plain;charset=utf-8' });
       var link = document.createElement('a');
       link.href = URL.createObjectURL(blob);
@@ -8021,6 +8136,12 @@
     });
     var refreshTerms = $('btnRefreshTerms');
     if (refreshTerms) refreshTerms.addEventListener('click', refreshTermsFromSheet);
+    if ($('termColNote')) $('termColNote').addEventListener('input', function () {
+      this.value = normalizeColumnLetter(this.value);
+      var sheet = currentSheet();
+      if (sheet) writeJSON(termNoteKey(sheet), this.value);
+      state.termSheetRows = [];
+    });
     ['termColSource', 'termColTarget'].forEach(function (id) {
       var field = $(id);
       if (!field) return;
@@ -8311,22 +8432,8 @@
 
   function loadSettings() {
     var saved = readJSON(K.settings, null);
-    var origin = (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : '';
-    // NAS-hosted pane lives under /wps/; GitHub-hosted panes must keep the LAN address.
-    if (origin && location.pathname.indexOf('/wps/') === 0) state.nas.base = origin;
     state.nas.token = '';
-    if (window.NAS_CONFIG && window.NAS_CONFIG.base) {
-      state.nas.base = window.NAS_CONFIG.base;
-    } else {
-      // No config file next to the pane (older registrations, GitHub-hosted
-      // copies). When the page is served from a LAN address or a .local name,
-      // derive the steward from it instead of trusting the compiled IP, which
-      // goes stale the moment the lease changes.
-      var host = location.hostname || '';
-      if (/^(\d{1,3}\.){3}\d{1,3}$/.test(host) || /\.local$/i.test(host)) {
-        state.nas.base = 'https://' + host + ':8443';
-      }
-    }
+    configureNasOrigin();
     renderNasServer();
     if ($('nasPass')) $('nasPass').value = '';
     var savedAuth = readNasAuth();

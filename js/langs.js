@@ -77,6 +77,12 @@
       wrong: /[。，、；：？！]/
     },
     {
+      code: 'it', name: '意大利语', native: 'Italiano', tmx: 'it-IT', spaceAfter: true, spaceBefore: false, asciiInCJK: false, cjk: false,
+      headers: ['IT', 'IT-IT', 'Italiano', 'Italian', '意大利语', '意语'],
+      final: /[.!?]$/,
+      wrong: /[。，、；：？！]/
+    },
+    {
       code: 'th', name: '泰语', native: 'ไทย', tmx: 'th-TH', spaceAfter: false, spaceBefore: false, asciiInCJK: false, cjk: false,
       headers: ['TH', 'ไทย', '泰语', 'Thai'],
       final: /[.!?]$/,
